@@ -1,0 +1,21 @@
+services:
+  expense-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: catatan-pengeluaran-keluarga
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TZ: Asia/Jakarta
+    volumes:
+      - ./data:/app/data
+      - ./auth:/app/auth
+    ports:
+      - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

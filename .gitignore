@@ -1,0 +1,11 @@
+node_modules/
+.env
+data/*
+!data/.gitkeep
+auth/*
+!auth/.gitkeep
+*.db
+*.db-shm
+*.db-wal
+npm-debug.log*
+coverage/

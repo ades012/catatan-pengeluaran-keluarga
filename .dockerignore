@@ -1,0 +1,13 @@
+node_modules
+.env
+.git
+.gitignore
+data/*
+auth/*
+*.db
+*.db-shm
+*.db-wal
+npm-debug.log*
+coverage
+test
+README.md
