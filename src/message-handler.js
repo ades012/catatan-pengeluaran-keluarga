@@ -1,8 +1,11 @@
 import { categorizeExpense } from './categorizer.js'
+import { categorizeIncome } from './income-categorizer.js'
 import { parseExpense } from './expense-parser.js'
-import { capitalizeDescription, currentMonth, formatDateTime, formatRupiah, getDayRange, getMonthRange, toJakartaIso } from './formatter.js'
+import { capitalizeDescription, currentMonth, formatDateTime, formatRupiah, getDayRange, getMonthRange } from './formatter.js'
 import { canonicalizeIndonesianNumber } from './config.js'
 import { maskPhone } from './logger.js'
+import { parseAccountSuffix } from './accounts.js'
+import { parseTransactionDate } from './transaction-date.js'
 
 function extractText(message) {
   if (typeof message?.conversation === 'string') return message.conversation
@@ -60,24 +63,36 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
     if (!text) return
 
     const senderName = config.familyNames.get(sender.number) || message.pushName?.trim() || 'Anggota keluarga'
-    const identity = { number: sender.number, jid: sender.jid, name: senderName }
+    const identity = { number: sender.number, jid: sender.jid, name: senderName, messageId: message.key.id }
     const reply = async (body) => socket.sendMessage(remoteJid, { text: body }, { quoted: message })
 
     const commandReply = await handleCommand(text, identity)
     if (commandReply !== null) {
-      await reply(commandReply)
+      if (typeof commandReply === 'string') await reply(commandReply)
+      else if (commandReply.document) {
+        try {
+          await socket.sendMessage(remoteJid, { document: { url: commandReply.document.filePath }, mimetype: 'text/csv', fileName: commandReply.document.filename, caption: commandReply.document.caption }, { quoted: message })
+        } finally { try { commandReply.cleanup?.() } catch (error) { logger.warn({ errorName: error?.name }, 'File export tidak dapat langsung dibersihkan') } }
+      }
       logger.info({ sender: maskPhone(sender.number), command: text.split(/\s+/u)[0].toLocaleLowerCase('id-ID') }, 'Perintah berhasil diproses')
       return
     }
 
-    const parsed = parseExpense(text, { maxAmount: config.maxExpenseAmount })
+    const incomeMatch = text.match(/^pemasukan\s+(.+)$/iu)
+    const transactionType = incomeMatch ? 'income' : 'expense'
+    const transactionText = incomeMatch?.[1] ?? text
+    const accountResult = parseAccountSuffix(transactionText, config.defaultAccount)
+    if (!accountResult.ok) { await reply(`⚠️ ${accountResult.message}`); return }
+    const dateResult = parseTransactionDate(accountResult.text, { now: new Date(), timezone: config.timezone, limitDays: config.backdateLimitDays })
+    if (!dateResult.ok) { await reply(`⚠️ ${dateResult.message}`); return }
+    const parsed = parseExpense(dateResult.text, { maxAmount: config.maxExpenseAmount })
     if (!parsed.ok) {
-      logger.info({ sender: maskPhone(sender.number), reason: parsed.code }, 'Pesan bukan transaksi yang valid')
+      logger.info({ sender: maskPhone(sender.number), reason: parsed.code, transactionType }, 'Pesan bukan transaksi yang valid')
       await reply(`⚠️ ${parsed.message}\n\nKetik *bantuan* untuk melihat contoh.`)
       return
     }
 
-    const transactionDate = toJakartaIso(new Date(), config.timezone)
+    const transactionDate = dateResult.date
     const result = db.insertTransaction({
       messageId: message.key.id,
       senderJid: sender.jid,
@@ -85,40 +100,67 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
       senderName,
       description: capitalizeDescription(parsed.description),
       amount: parsed.amount,
-      category: categorizeExpense(parsed.description),
+      category: transactionType === 'income' ? categorizeIncome(parsed.description) : categorizeExpense(parsed.description),
       transactionDate,
       rawMessage: text,
       createdAt: new Date().toISOString(),
+      transactionType,
+      account: accountResult.account,
     })
     if (!result.inserted) {
       logger.info({ sender: maskPhone(sender.number), messageId: message.key.id }, 'Pesan duplikat diabaikan')
       return
     }
 
-    const dayRange = getDayRange(new Date(), config.timezone)
     const month = currentMonth(new Date(), config.timezone)
     const monthRange = getMonthRange(month.year, month.month)
-    const daily = db.getTotals(dayRange.start, dayRange.end)
-    const monthly = db.getTotals(monthRange.start, monthRange.end)
     const saved = result.transaction
-    const confirmation = `✅ *Pengeluaran berhasil dicatat*
+    let confirmation
+    if (transactionType === 'income') {
+      const finance = db.getFinancialSummary(monthRange.start, monthRange.end)
+      confirmation = `✅ *Pemasukan berhasil dicatat*
+
+ID: #${saved.id}
+Keterangan: ${saved.description}
+Nominal: ${formatRupiah(saved.amount)}
+Dicatat oleh: ${senderName}
+Tanggal: ${formatDateTime(saved.transaction_date, config.timezone)}
+
+Total pemasukan bulan ini: ${formatRupiah(finance.income)}
+Total pengeluaran bulan ini: ${formatRupiah(finance.expense)}
+Sisa bulan ini: ${formatRupiah(finance.balance)}`
+    } else {
+      const dayRange = getDayRange(new Date(), config.timezone)
+      const daily = db.getTotals(dayRange.start, dayRange.end)
+      const monthly = db.getTotals(monthRange.start, monthRange.end)
+      confirmation = `✅ *Pengeluaran berhasil dicatat*
 
 ID: #${saved.id}
 Keterangan: ${saved.description}
 Kategori: ${saved.category}
 Nominal: ${formatRupiah(saved.amount)}
+Dibayar melalui: ${saved.account}
 Dicatat oleh: ${senderName}
 Tanggal: ${formatDateTime(saved.transaction_date, config.timezone)}
 
 Total hari ini: ${formatRupiah(daily.total)}
 Total bulan ini: ${formatRupiah(monthly.total)}`
+    }
 
+    let budgetAlerts = []
+    let alertPeriod = null
+    if (transactionType === 'expense') {
+      alertPeriod = currentMonth(new Date(saved.transaction_date), config.timezone)
+      budgetAlerts = db.claimBudgetAlerts(alertPeriod.year, alertPeriod.month, saved.category, new Date().toISOString())
+      if (budgetAlerts.length) confirmation += budgetAlerts.map((alert) => `\n\n⚠️ *Anggaran ${saved.category} sudah terpakai ${Math.floor(alert.percentage)}%*\n\nTerpakai: ${formatRupiah(alert.spent)}\nAnggaran: ${formatRupiah(alert.budget)}\nSisa: ${formatRupiah(alert.budget - alert.spent)}`).join('')
+    }
     try {
       await reply(confirmation)
     } catch (error) {
+      for (const alert of budgetAlerts) db.releaseBudgetAlert(alertPeriod.year, alertPeriod.month, saved.category, alert.threshold)
       logger.error({ err: error, transactionId: saved.id, sender: maskPhone(sender.number) }, 'Transaksi tersimpan tetapi balasan gagal dikirim')
       return
     }
-    logger.info({ transactionId: saved.id, sender: maskPhone(sender.number), category: saved.category }, 'Pengeluaran berhasil diproses')
+    logger.info({ transactionId: saved.id, sender: maskPhone(sender.number), category: saved.category, transactionType }, 'Transaksi berhasil diproses')
   }
 }

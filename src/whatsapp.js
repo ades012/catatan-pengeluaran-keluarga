@@ -209,6 +209,10 @@ export function createWhatsAppClient({ authDir, pairingMode = 'qr', pairingPhone
     getStatus() {
       return status
     },
+    async sendText(number, text) {
+      if (status !== 'connected' || !socket) throw new Error('WhatsApp belum terhubung.')
+      await socket.sendMessage(`${number}@s.whatsapp.net`, { text })
+    },
     async stop() {
       stopping = true
       status = 'disconnected'

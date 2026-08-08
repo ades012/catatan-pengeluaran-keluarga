@@ -5,11 +5,13 @@ import { createCommandHandler } from './commands.js'
 import { createMessageHandler } from './message-handler.js'
 import { createWhatsAppClient } from './whatsapp.js'
 import { createHealthServer } from './health.js'
+import { createScheduler } from './scheduler.js'
 
 let logger = createLogger(process.env.LOG_LEVEL || 'info')
 let db
 let whatsapp
 let health
+let scheduler
 let shuttingDown = false
 
 async function shutdown(signal, exitCode = 0) {
@@ -18,6 +20,7 @@ async function shutdown(signal, exitCode = 0) {
   logger.info({ signal }, 'Memulai graceful shutdown')
   try {
     await health?.stop()
+    scheduler?.stop()
     await whatsapp?.stop()
     db?.close()
     logger.info('Shutdown selesai')
@@ -38,10 +41,10 @@ async function main() {
     pairingMode: config.pairingMode,
   }, 'Memulai aplikasi')
 
-  db = openDatabase(config.dbPath)
-  logger.info({ dbPath: config.dbPath }, 'Database berhasil dibuka')
+  db = openDatabase(config.dbPath, { backupDir: config.backupDir, logger, timezone: config.timezone })
+  logger.info({ migrationsApplied: db.migrationResult.applied }, 'Database berhasil dibuka')
 
-  const commandHandler = createCommandHandler({ db, timezone: config.timezone, isWhatsappConnected: () => whatsapp?.isConnected() ?? false })
+  const commandHandler = createCommandHandler({ db, config, timezone: config.timezone, isWhatsappConnected: () => whatsapp?.isConnected() ?? false })
   const messageHandler = createMessageHandler({ db, config, logger, handleCommand: commandHandler })
   whatsapp = createWhatsAppClient({
     authDir: config.authDir,
@@ -54,6 +57,8 @@ async function main() {
   await health.start()
   logger.info({ port: config.port }, 'Health server aktif')
   await whatsapp.start()
+  scheduler = createScheduler({ db, config, logger, sendText: (number, text) => whatsapp.sendText(number, text) })
+  scheduler.start()
 }
 
 process.once('SIGINT', () => void shutdown('SIGINT', 0))
