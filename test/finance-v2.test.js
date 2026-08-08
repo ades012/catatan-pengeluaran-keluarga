@@ -93,6 +93,7 @@ test('tanggal kemarin dan tanggal lengkap diparse serta masa depan/lebih 90 hari
   const full = parseTransactionDate('makan 25rb tanggal 1 Agustus 2026', { now }); assert.equal(full.ok, true); assert.match(full.date, /^2026-08-01/u)
   assert.equal(parseTransactionDate('makan 25rb 10 Agustus 2026', { now }).code, 'future_date')
   assert.equal(parseTransactionDate('makan 25rb 1 Januari 2026', { now }).code, 'too_old')
+  assert.match(parseTransactionDate('makan 25rb tanggal 10', { now }).note, /bulan sebelumnya/u)
 })
 
 test('perbandingan bulan menangani pembagi nol tanpa NaN/Infinity', async (t) => {

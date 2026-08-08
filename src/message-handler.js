@@ -1,7 +1,7 @@
 import { categorizeExpense } from './categorizer.js'
 import { categorizeIncome } from './income-categorizer.js'
 import { parseExpense } from './expense-parser.js'
-import { capitalizeDescription, currentMonth, formatDateTime, formatRupiah, getDayRange, getMonthRange } from './formatter.js'
+import { capitalizeDescription, currentMonth, formatDate, formatDateTime, formatRupiah, getDayRange, getMonthRange } from './formatter.js'
 import { canonicalizeIndonesianNumber } from './config.js'
 import { maskPhone } from './logger.js'
 import { parseAccountSuffix } from './accounts.js'
@@ -115,6 +115,9 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
     const month = currentMonth(new Date(), config.timezone)
     const monthRange = getMonthRange(month.year, month.month)
     const saved = result.transaction
+    const dateLines = dateResult.explicit
+      ? `Tanggal transaksi: ${formatDate(saved.transaction_date, config.timezone)}\r\nDicatat pada: ${formatDateTime(saved.created_at, config.timezone)}${dateResult.note ? `\r\nCatatan: ${dateResult.note}` : ''}`
+      : `Tanggal: ${formatDateTime(saved.transaction_date, config.timezone)}`
     let confirmation
     if (transactionType === 'income') {
       const finance = db.getFinancialSummary(monthRange.start, monthRange.end)
@@ -124,7 +127,7 @@ ID: #${saved.id}
 Keterangan: ${saved.description}
 Nominal: ${formatRupiah(saved.amount)}
 Dicatat oleh: ${senderName}
-Tanggal: ${formatDateTime(saved.transaction_date, config.timezone)}
+${dateLines}
 
 Total pemasukan bulan ini: ${formatRupiah(finance.income)}
 Total pengeluaran bulan ini: ${formatRupiah(finance.expense)}
@@ -141,7 +144,7 @@ Kategori: ${saved.category}
 Nominal: ${formatRupiah(saved.amount)}
 Dibayar melalui: ${saved.account}
 Dicatat oleh: ${senderName}
-Tanggal: ${formatDateTime(saved.transaction_date, config.timezone)}
+${dateLines}
 
 Total hari ini: ${formatRupiah(daily.total)}
 Total bulan ini: ${formatRupiah(monthly.total)}`

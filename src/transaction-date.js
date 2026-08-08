@@ -13,6 +13,7 @@ export function parseTransactionDate(text, { now = new Date(), timezone = 'Asia/
   let cleaned = source
   let explicit = false
   let requested = null
+  let note = null
 
   const full = source.match(/(?:tanggal\s+)?(\d{1,2})\s+([a-z]+)\s+(\d{4})/iu)
   const monthOnly = !full && source.match(/(?:tanggal\s+)?(\d{1,2})\s+([a-z]+)/iu)
@@ -36,6 +37,7 @@ export function parseTransactionDate(text, { now = new Date(), timezone = 'Asia/
       const previous = Number(parts.month) === 1 ? { year: Number(parts.year) - 1, month: 12 } : { year: Number(parts.year), month: Number(parts.month) - 1 }
       selected = jakartaNoon(previous.year, previous.month, Number(dayOnly[1]))
       requested = { ...previous, day: Number(dayOnly[1]) }
+      note = `Tanggal ${dayOnly[1]} ditafsirkan sebagai bulan sebelumnya karena tanggal tersebut belum terjadi pada bulan berjalan.`
     }
   } else if (relative) {
     if (relative[1].toLocaleLowerCase('id-ID') === 'kemarin') selected = new Date(today.getTime() - 86_400_000)
@@ -48,5 +50,5 @@ export function parseTransactionDate(text, { now = new Date(), timezone = 'Asia/
   const ageDays = Math.floor((today - selected) / 86_400_000)
   if (ageDays > limitDays) return { ok: false, code: 'too_old', message: `Tanggal transaksi maksimal ${limitDays} hari ke belakang.` }
   const effective = explicit ? selected : now
-  return { ok: true, text: cleaned.replace(/\s+/g, ' ').trim(), date: toJakartaIso(effective, timezone), explicit, ageDays }
+  return { ok: true, text: cleaned.replace(/\s+/g, ' ').trim(), date: toJakartaIso(effective, timezone), explicit, ageDays, note }
 }
