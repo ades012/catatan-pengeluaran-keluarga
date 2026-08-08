@@ -39,3 +39,17 @@ test('mode code ditolak tanpa nomor dan mode tidak dikenal ditolak', (t) => {
   assert.throws(() => loadConfig(validEnv(directory, { PAIRING_MODE: 'code' })), /PAIRING_PHONE_NUMBER wajib/u)
   assert.throws(() => loadConfig(validEnv(directory, { PAIRING_MODE: 'lain' })), /PAIRING_MODE harus/u)
 })
+
+test('konfigurasi keuangan lanjutan divalidasi dan direktori writable dibuat', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'expense-config-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const config = loadConfig(validEnv(directory, {
+    ADMIN_NUMBERS: '081234567890', MONTHLY_REPORT_ENABLED: 'true', MONTHLY_REPORT_TIME: '20:00',
+    MONTHLY_REPORT_RECIPIENTS: '6281234567890', BACKUP_ENABLED: 'true', BACKUP_TIME: '02:00',
+    BACKUP_RETENTION_DAYS: '30', BACKUP_DIR: path.join(directory, 'backups'), DEFAULT_ACCOUNT: 'bca', BACKDATE_LIMIT_DAYS: '90',
+  }))
+  assert.equal(config.defaultAccount, 'BCA'); assert.equal(config.adminNumbers.has('6281234567890'), true)
+  assert.equal(fs.existsSync(config.exportDir), true); assert.equal(fs.existsSync(config.backupDir), true)
+  assert.throws(() => loadConfig(validEnv(directory, { MONTHLY_REPORT_ENABLED: 'yes' })), /harus true atau false/u)
+  assert.throws(() => loadConfig(validEnv(directory, { BACKUP_TIME: '25:00' })), /HH:mm/u)
+})
