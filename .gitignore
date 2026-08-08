@@ -9,3 +9,4 @@ auth/*
 *.db-wal
 npm-debug.log*
 coverage/
+data/exports/

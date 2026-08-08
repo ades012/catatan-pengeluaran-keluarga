@@ -41,5 +41,8 @@ export function createHealthServer({ port, whatsapp, db, logger }) {
         server.closeAllConnections()
       })
     },
+    address() {
+      return server.address()
+    },
   }
 }

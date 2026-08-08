@@ -16,7 +16,7 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app/data /app/auth \
+    && mkdir -p /app/data/backups /app/data/exports /app/auth \
     && chown -R node:node /app
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./

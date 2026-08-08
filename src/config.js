@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import 'dotenv/config'
+import { normalizeAccount } from './accounts.js'
 
 /** Mengubah nomor Indonesia ke bentuk canonical 628.... */
 export function canonicalizeIndonesianNumber(input) {
@@ -30,6 +31,33 @@ function parseAllowedNumbers(value) {
     throw new Error('ALLOWED_NUMBERS berisi nomor tidak valid. Gunakan format Indonesia, misalnya 6281234567890.')
   }
   return new Set(numbers)
+}
+
+function parseNumberSet(value, name, { required = false } = {}) {
+  const items = String(value ?? '').split(',').map((item) => item.trim()).filter(Boolean)
+  if (required && items.length === 0) throw new Error(`${name} wajib diisi.`)
+  const numbers = items.map(canonicalizeIndonesianNumber)
+  if (numbers.some((number) => !number)) throw new Error(`${name} berisi nomor Indonesia yang tidak valid.`)
+  return new Set(numbers)
+}
+
+function parseBoolean(value, name, fallback) {
+  const raw = String(value ?? fallback).toLocaleLowerCase('id-ID')
+  if (!['true', 'false'].includes(raw)) throw new Error(`${name} harus true atau false.`)
+  return raw === 'true'
+}
+
+function parseTime(value, name, fallback) {
+  const raw = String(value || fallback).trim()
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(raw)) throw new Error(`${name} harus berformat HH:mm.`)
+  return raw
+}
+
+function ensureWritableDirectory(directory, name) {
+  fs.mkdirSync(directory, { recursive: true })
+  try { fs.accessSync(directory, fs.constants.R_OK | fs.constants.W_OK) } catch {
+    throw new Error(`${name} tidak dapat ditulis: ${directory}. Periksa ownership volume container.`)
+  }
 }
 
 function parseFamilyNames(value) {
@@ -70,21 +98,50 @@ export function loadConfig(env = process.env) {
     throw new Error('PAIRING_PHONE_NUMBER wajib diisi ketika PAIRING_MODE=code.')
   }
 
+  const monthlyReportEnabled = parseBoolean(env.MONTHLY_REPORT_ENABLED, 'MONTHLY_REPORT_ENABLED', false)
+  const backupEnabled = parseBoolean(env.BACKUP_ENABLED, 'BACKUP_ENABLED', true)
+  const allowedNumbers = parseAllowedNumbers(env.ALLOWED_NUMBERS)
+  const adminNumbers = parseNumberSet(env.ADMIN_NUMBERS, 'ADMIN_NUMBERS')
+  const monthlyReportRecipients = parseNumberSet(env.MONTHLY_REPORT_RECIPIENTS, 'MONTHLY_REPORT_RECIPIENTS', { required: monthlyReportEnabled })
+  for (const number of [...adminNumbers, ...monthlyReportRecipients]) {
+    if (!allowedNumbers.has(number)) throw new Error('ADMIN_NUMBERS dan MONTHLY_REPORT_RECIPIENTS harus tercantum di ALLOWED_NUMBERS.')
+  }
+  const dbPath = path.resolve(env.DB_PATH?.trim() || './data/expenses.db')
+  const dataDir = path.dirname(dbPath)
+  const backupDir = path.resolve(env.BACKUP_DIR?.trim() || path.join(dataDir, 'backups'))
+  const exportDir = path.join(dataDir, 'exports')
+  const authDir = path.resolve(env.AUTH_DIR?.trim() || './auth')
+  const defaultAccount = normalizeAccount(env.DEFAULT_ACCOUNT?.trim() || 'Tidak Ditentukan')
+  if (!defaultAccount) throw new Error('DEFAULT_ACCOUNT tidak dikenal. Gunakan salah satu akun bawaan.')
   const config = {
     botName: env.BOT_NAME?.trim() || 'Catatan Pengeluaran Keluarga',
     timezone,
     port: parsePositiveInteger(env.PORT, 'PORT', 3000, 65535),
     logLevel: env.LOG_LEVEL?.trim() || 'info',
-    allowedNumbers: parseAllowedNumbers(env.ALLOWED_NUMBERS),
+    allowedNumbers,
+    adminNumbers,
     familyNames: parseFamilyNames(env.FAMILY_NAMES),
-    dbPath: path.resolve(env.DB_PATH?.trim() || './data/expenses.db'),
-    authDir: path.resolve(env.AUTH_DIR?.trim() || './auth'),
+    dbPath,
+    dataDir,
+    authDir,
+    backupDir,
+    exportDir,
     maxExpenseAmount: parsePositiveInteger(env.MAX_EXPENSE_AMOUNT, 'MAX_EXPENSE_AMOUNT', 1_000_000_000),
     pairingMode,
     pairingPhoneNumber,
+    defaultAccount,
+    backdateLimitDays: parsePositiveInteger(env.BACKDATE_LIMIT_DAYS, 'BACKDATE_LIMIT_DAYS', 90, 3650),
+    monthlyReportEnabled,
+    monthlyReportTime: parseTime(env.MONTHLY_REPORT_TIME, 'MONTHLY_REPORT_TIME', '20:00'),
+    monthlyReportRecipients,
+    backupEnabled,
+    backupTime: parseTime(env.BACKUP_TIME, 'BACKUP_TIME', '02:00'),
+    backupRetentionDays: parsePositiveInteger(env.BACKUP_RETENTION_DAYS, 'BACKUP_RETENTION_DAYS', 30, 3650),
   }
 
-  fs.mkdirSync(path.dirname(config.dbPath), { recursive: true })
-  fs.mkdirSync(config.authDir, { recursive: true })
+  ensureWritableDirectory(config.dataDir, 'Direktori data')
+  ensureWritableDirectory(config.backupDir, 'Direktori backup')
+  ensureWritableDirectory(config.exportDir, 'Direktori export')
+  ensureWritableDirectory(config.authDir, 'Direktori auth')
   return config
 }
