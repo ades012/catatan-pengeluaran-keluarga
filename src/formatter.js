@@ -58,3 +58,17 @@ export function capitalizeDescription(value) {
   const text = String(value).trim()
   return text ? text[0].toLocaleUpperCase('id-ID') + text.slice(1) : text
 }
+
+export function formatDate(iso, timezone = 'Asia/Jakarta') {
+  const p = jakartaParts(new Date(iso), timezone)
+  return `${Number(p.day)} ${monthName(Number(p.month))} ${p.year}`
+}
+
+export function formatPercentage(value) {
+  if (!Number.isFinite(value)) return 'tidak dapat dihitung'
+  return `${value.toFixed(1).replace('.', ',')}%`
+}
+
+export function previousMonth(year, month) {
+  return month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 }
+}
