@@ -229,3 +229,146 @@ docker compose build
 ```
 
 Test memakai database/direktori temporary, mock pengiriman, tanpa QR, internet, database produksi, atau auth produksi.
+
+## Finance Assistant V3
+
+V3 menambahkan saldo akun berbasis ledger, utang/piutang, target tabungan, budget keluarga, pencarian, laporan mingguan, insight deterministik, proyeksi, dan command `status`. Seluruh perhitungan tetap lokal di SQLite tanpa AI API.
+
+### Saldo akun dan ledger
+
+```text
+tambah akun Jago bank
+tambah akun DANA ewallet
+tambah akun Dompet cash
+akun
+saldo
+set saldo bca 3jt
+transfer bca ke gopay 300rb
+```
+
+Setiap expense mendebit akun, income mengkredit akun, dan transfer membuat debit/kredit secara atomic. `account_ledger` adalah sumber kebenaran; `current_balance` merupakan cache yang dapat diperiksa dengan command admin `rebuild saldo` lalu `konfirmasi rebuild saldo`.
+
+Akun yang berasal dari transaksi V2 dimigrasikan dengan saldo `0 + ledger sejak V3` dan ditandai belum dikalibrasi. Nilai tersebut bukan klaim saldo aktual bank. Jalankan `set saldo <akun> <nominal>` untuk kalibrasi. Jika akun sudah mempunyai transaksi, koreksi dicatat sebagai transaksi `adjustment`, bukan overwrite tanpa histori.
+
+Jika saldo sistem berbeda dengan bank, periksa transaksi yang belum dicatat, gunakan `set saldo`, kemudian (bila perlu) admin menjalankan `rebuild saldo`. `ALLOW_NEGATIVE_BALANCE=false` menolak debit yang membuat akun non-kartu-kredit negatif.
+
+### Utang dan piutang
+
+```text
+utang ke Budi 500rb
+utang ke Budi 500rb jatuh tempo 30 Agustus 2026
+daftar utang
+bayar utang 1 200rb via bca
+konfirmasi bayar utang 1
+
+piutang Andi 300rb makan kemarin
+daftar piutang
+terima piutang 2 100rb via bca
+konfirmasi terima piutang 2
+detail utang 1
+hapus piutang 2
+```
+
+Pembayaran utang menjadi expense kategori Cicilan & Utang; penerimaan piutang menjadi income. Pembayaran berlebih ditolak. Penghapusan memakai konfirmasi dan soft delete.
+
+### Target tabungan
+
+```text
+buat target Dana Darurat 10jt
+buat target Liburan 5jt deadline Desember 2026
+target
+tambah target 1 500rb
+tambah target 1 500rb dari bca
+hubungkan target 1 ke akun Jago
+```
+
+Kontribusi dari akun memakai `goal_transfer`, bukan expense. Jika target terhubung ke akun tabungan, perpindahan saldo dicatat sebagai transfer internal dan tidak dihitung ganda. Progress tampilan maksimal 100%, nominal aktual tetap disimpan.
+
+### Budget keluarga dan batas aman
+
+```text
+atur budget bulanan 5jt
+atur budget keluarga 5jt
+budget
+budget hari ini
+aman berapa hari ini
+```
+
+Budget aman dihitung dengan pembulatan ke bawah: `maksimum(0, sisa budget) / hari tersisa termasuk hari ini`. Budget kategori V2 tetap tersedia melalui command `anggaran`.
+
+### Pencarian transaksi
+
+```text
+cari bensin
+cari makanan Agustus 2026
+cari transaksi >500rb
+cari transaksi 50rb-200rb
+cari via bca
+cari kategori transportasi
+cari oleh Ayah
+cari berikutnya
+```
+
+Pencarian memakai filter whitelist dan parameter binding, maksimal 10 baris per halaman. Sesi pagination tersimpan selama lima menit. Input tidak pernah digunakan sebagai SQL mentah.
+
+### Laporan, insight, proyeksi, dan status
+
+```text
+rekap minggu ini
+rekap minggu lalu
+insight
+proyeksi
+status
+```
+
+Minggu didefinisikan Senin 00.00 sampai Senin berikutnya 00.00 WIB. Laporan terjadwal dikirim sekali per periode/penerima. Insight bersifat netral dan deterministik. Proyeksi memakai `pengeluaran berjalan × jumlah hari bulan / hari berjalan` dan baru tampil setelah `PROJECTION_MIN_DAYS`.
+
+`status` merangkum cashflow, budget, batas aman, proyeksi, maksimal empat akun, maksimal dua target, utang, dan piutang. Gunakan command detail untuk daftar lengkap.
+
+### Environment V3
+
+```env
+ALLOW_NEGATIVE_BALANCE=true
+ACCOUNT_BALANCE_WARNING_ENABLED=true
+
+WEEKLY_REPORT_ENABLED=true
+WEEKLY_REPORT_DAY=0
+WEEKLY_REPORT_TIME=20:00
+WEEKLY_REPORT_RECIPIENTS=6281234567890
+
+PROJECTION_MIN_DAYS=5
+```
+
+`WEEKLY_REPORT_DAY` memakai 0=Minggu hingga 6=Sabtu. Daftar penerima boleh kosong dan harus merupakan subset `ALLOWED_NUMBERS` bila diisi. Semua jam menggunakan `Asia/Jakarta`.
+
+### Migration V3
+
+Migration 008–014 membuat `financial_accounts`, `account_ledger`, audit finansial, utang/piutang, target, budget keluarga, index laporan mingguan, dan index pencarian. Migration bersifat additive, idempotent, transactional, dan tidak mengubah auth.
+
+Sebelum migration V3, startup membuat serta memverifikasi:
+
+```text
+data/backups/pre-v3-migration-YYYYMMDD-HHmmss.db
+```
+
+Jika backup atau integrity check gagal, migration dihentikan.
+
+## Cara Upgrade dari V2 ke V3
+
+```bash
+git pull
+docker compose down
+cp data/expenses.db \
+  data/backups/manual-before-v3.db
+docker compose up -d --build
+docker compose logs -f expense-bot
+```
+
+Jangan menghapus:
+
+```text
+auth/
+data/
+```
+
+Untuk rollback, hentikan container, checkout versi V2, lalu pulihkan `manual-before-v3.db` sebagai `data/expenses.db`. Schema V3 bersifat additive, tetapi pemulihan backup tetap jalur rollback paling aman. Pastikan direktori bind mount dimiliki UID/GID `1000:1000`; jangan gunakan `chmod 777`.
