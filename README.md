@@ -1,6 +1,6 @@
 # Catatan Pengeluaran Keluarga
 
-Bot WhatsApp monolith untuk mencatat pemasukan, pengeluaran, transfer antar akun, anggaran, tagihan rutin, rekap, export CSV, dan backup SQLite keluarga. Akses dibatasi ke nomor yang dikonfigurasi. Tidak ada dashboard, API transaksi, AI API, atau layanan berbayar.
+Bot WhatsApp monolith untuk mencatat pemasukan, pengeluaran, transfer, anggaran, input multimodal lokal, serta dashboard read-only opsional. Akses dibatasi ke keluarga. Tidak ada AI cloud, layanan berbayar, atau endpoint mutasi finansial melalui dashboard.
 
 ## Arsitektur dan persyaratan
 
@@ -372,3 +372,153 @@ data/
 ```
 
 Untuk rollback, hentikan container, checkout versi V2, lalu pulihkan `manual-before-v3.db` sebagai `data/expenses.db`. Schema V3 bersifat additive, tetapi pemulihan backup tetap jalur rollback paling aman. Pastikan direktori bind mount dimiliki UID/GID `1000:1000`; jangan gunakan `chmod 777`.
+
+## V5 Multimodal
+
+V5 membaca foto struk, screenshot transaksi, voice note, notifikasi bank/e-wallet yang disalin, serta statement teks. Seluruh hasil masuk ke inbox dan **tidak pernah langsung menjadi transaksi**. Periksa preview kemudian gunakan `simpan`, `tetap simpan`, atau `batal`.
+
+```text
+[kirim foto struk]
+simpan
+
+[voice: "makan tiga puluh lima ribu pakai BCA"]
+akun BCA
+simpan
+
+Transaksi Debit Rp75.000 berhasil di merchant STARBUCKS 18/08/2026 10:45
+simpan
+```
+
+Command review:
+
+```text
+inbox
+detail inbox 15
+simpan inbox 15
+hapus inbox 15
+pilih 1
+ubah nominal 185rb
+kategori makanan
+akun bca
+pecah struk
+konfirmasi pecah struk
+tetap simpan
+batal
+```
+
+Pemecahan item adalah best-effort dan hanya diizinkan bila jumlah item cocok dengan total dalam `RECEIPT_ITEM_TOLERANCE`. Default tetap satu struk menjadi satu transaksi.
+
+### OCR lokal
+
+Provider default menggunakan Tesseract melalui interface `extractText(imagePath)`. Tesseract dipilih karena stabil di Debian, berjalan di CPU tanpa GPU, dan menyediakan paket Bahasa Indonesia. Docker memasang `tesseract-ocr`, `tesseract-ocr-ind`, dan `ffmpeg`.
+
+```env
+OCR_ENABLED=true
+OCR_PROVIDER=local
+```
+
+OCR dipengaruhi fokus, pencahayaan, orientasi, font, dan layout. Total ambigu harus dipilih pengguna; pembacaan item tidak dijamin lengkap.
+
+### Voice note dan STT
+
+STT memakai interface `transcribe(audioPath)` dengan provider lokal whisper.cpp. ffmpeg mengubah OGG/Opus ke WAV 16 kHz mono menggunakan argument array tetap tanpa shell string dari input pengguna.
+
+Model tidak diunduh otomatis. Letakkan model compatible whisper.cpp di:
+
+```text
+models/whisper-model.bin
+```
+
+```env
+STT_ENABLED=true
+STT_PROVIDER=local
+STT_MODEL_PATH=/app/models/whisper-model.bin
+```
+
+Compose memasang `./models:/app/models:ro`. Image membangun `whisper-cli` CPU dari whisper.cpp `v1.9.2`; pengguna hanya perlu menyediakan model. Bila model tidak ada, bot tetap startup dan transaksi teks/OCR tetap normal. STT dapat keliru pada audio bising, dialek, ucapan cepat, atau nama asing; selalu periksa preview.
+
+### Privasi, media, dan duplicate detection
+
+Default `MEDIA_STORAGE_ENABLED=false`: receipt/audio hanya berada di `/app/data/media-temp` selama processing, diberi UUID acak, lalu dibersihkan melalui `finally`. SHA-256 dipakai untuk duplicate detection. Nama kiriman pengguna tidak pernah menjadi path.
+
+Jika archive diaktifkan, file berada di `/app/data/media` dan database hanya menyimpan relative path. Pengelola server bertanggung jawab melindungi media dan backup tersebut.
+
+```env
+MEDIA_STORAGE_ENABLED=false
+MEDIA_TEMP_DIR=/app/data/media-temp
+MEDIA_ARCHIVE_DIR=/app/data/media
+MEDIA_RETENTION_HOURS=24
+MAX_IMAGE_SIZE_MB=10
+MAX_AUDIO_SIZE_MB=20
+MEDIA_PROCESSING_CONCURRENCY=1
+MEDIA_PROCESSING_MAX_QUEUE=20
+INBOX_RETENTION_DAYS=30
+DUPLICATE_WINDOW_MINUTES=1440
+RECEIPT_ITEM_TOLERANCE=1000
+```
+
+Queue OCR/STT bersifat bounded; transaksi teks tidak ikut antrean. Duplicate exact memakai message ID, hash, dan reference. Possible duplicate memakai nominal, merchant/deskripsi, akun, pengirim, serta jendela waktu, dan memerlukan `tetap simpan`.
+
+`detail <id>` menampilkan provenance seperti receipt, screenshot, voice, notifikasi, atau import tanpa membocorkan path internal.
+
+### Statement dan rekonsiliasi
+
+```text
+18/08 ALFAMART -187500
+18/08 TRANSFER MASUK +500000
+17/08 SPBU -50000
+```
+
+Setelah preview gunakan `konfirmasi import`. Semua baris disimpan secara atomik dan diperiksa terhadap duplicate. Gunakan `rekonsiliasi` untuk akun belum dikalibrasi, saldo negatif, mismatch ledger, atau sumber import yang perlu ditinjau. Aplikasi tidak mengakses atau login ke internet banking.
+
+### Dashboard read-only
+
+Dashboard nonaktif secara default. Aktifkan dengan password kuat:
+
+```env
+DASHBOARD_ENABLED=true
+DASHBOARD_BIND=127.0.0.1
+DASHBOARD_PORT=3001
+DASHBOARD_USERNAME=admin
+DASHBOARD_PASSWORD=ganti-dengan-password-panjang
+DASHBOARD_PAGE_SIZE=50
+```
+
+Buka `http://127.0.0.1:3001/`. HTTP Basic Auth memakai constant-time comparison dan rate limit kegagalan per IP. Server hanya menerima GET/HEAD; tidak ada create, edit, delete, transfer, set saldo, atau eksekusi command.
+
+Saat dijalankan langsung dengan Node, default `DASHBOARD_BIND=127.0.0.1`. Docker Compose mengubah listener **internal container** menjadi `0.0.0.0` agar port forwarding bekerja, tetapi port host tetap dipublikasikan hanya ke `127.0.0.1`; dashboard tidak terekspos ke jaringan luar.
+
+Halaman: overview, transactions, accounts, budgets, goals, debts, subscriptions, dan reports. Overview memiliki tujuh chart Chart.js yang dibundle lokal, heatmap, serta drilldown category/merchant. Filter memakai query parameterized dan pagination 50 baris.
+
+Untuk akses remote, pertahankan bind localhost dan gunakan Nginx/Traefik dengan HTTPS. Jangan mengekspos port dashboard langsung ke internet.
+
+### Migration dan upgrade V5
+
+Migration `015_multimodal_sources_and_inbox` menambahkan `quality_level`, `merchant`, `transaction_sources`, `transaction_inbox`, dan `transaction_attachments`. Migration additive, idempotent, transactional, tidak menghapus data, serta tidak menyentuh auth. Sebelum migration, aplikasi membuat dan memverifikasi `pre-v5-migration-YYYYMMDD-HHmmss.db`; kegagalan backup menghentikan startup.
+
+```bash
+git pull
+docker compose down
+mkdir -p data/backups models data/media data/media-temp
+cp data/expenses.db data/backups/manual-before-v5.db
+docker compose up -d --build
+docker compose logs -f expense-bot
+```
+
+**JANGAN hapus `auth/` atau `data/`.** Untuk rollback, hentikan container, checkout release sebelumnya, dan bila perlu pulihkan `manual-before-v5.db`; simpan dahulu database V5 untuk audit.
+
+### Troubleshooting V5
+
+- OCR gagal: periksa format JPEG/PNG/WebP, batas ukuran, Tesseract, dan language pack `ind`.
+- STT tidak aktif: pasang model di `models/whisper-model.bin` serta pastikan `whisper-cli` tersedia.
+- Permission volume: gunakan ownership UID/GID `1000:1000`; jangan `chmod 777`.
+- Dashboard 401: periksa username/password dan restart setelah mengubah `.env`.
+- Dashboard remote tidak terbuka: ini default aman; gunakan reverse proxy HTTPS.
+- Saldo mismatch: jalankan `rekonsiliasi`, `set saldo`, atau `rebuild saldo` sebagai admin.
+
+Test integrasi lokal bersifat opsional dan skip aman bila engine/model tidak ada:
+
+```bash
+npm run test:integration:ocr
+npm run test:integration:stt
+```
