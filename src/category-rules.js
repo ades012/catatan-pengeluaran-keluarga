@@ -6,7 +6,7 @@ export const CATEGORY_RULES = [
   },
   {
     category: 'Kebutuhan Rumah Tangga',
-    keywords: ['belanja bulanan', 'alat kebersihan', 'kebutuhan rumah', 'air minum', 'minimarket', 'supermarket', 'sembako', 'deterjen', 'perabot', 'sampo', 'sabun', 'tisu', 'galon', 'gas'],
+    keywords: ['belanja bulanan', 'alat kebersihan', 'kebutuhan rumah', 'air minum', 'minimarket', 'supermarket', 'alfamart', 'indomaret', 'sembako', 'deterjen', 'perabot', 'sampo', 'sabun', 'tisu', 'galon', 'gas'],
   },
   {
     category: 'Transportasi',

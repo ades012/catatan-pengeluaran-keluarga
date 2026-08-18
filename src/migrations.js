@@ -408,6 +408,67 @@ const MIGRATIONS = [
       `)
     },
   },
+  {
+    version: 15,
+    name: '015_multimodal_sources_and_inbox',
+    up(sqlite) {
+      for (const [name, definition] of [
+        ['quality_level', "TEXT CHECK (quality_level IS NULL OR quality_level IN ('high','medium','low'))"],
+        ['merchant', 'TEXT'],
+      ]) {
+        if (!columnExists(sqlite, 'transactions', name)) sqlite.exec(`ALTER TABLE transactions ADD COLUMN ${name} ${definition}`)
+      }
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS transaction_sources (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          transaction_id INTEGER NOT NULL,
+          source_type TEXT NOT NULL CHECK (source_type IN ('manual','receipt','screenshot','voice','bank_notification','recurring','subscription','csv_import','system')),
+          source_message_id TEXT,
+          source_hash TEXT,
+          media_type TEXT,
+          original_filename TEXT,
+          external_reference TEXT,
+          parser_version TEXT NOT NULL,
+          confidence TEXT CHECK (confidence IS NULL OR confidence IN ('high','medium','low')),
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(transaction_id) REFERENCES transactions(id)
+        );
+        CREATE TABLE IF NOT EXISTS transaction_inbox (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          sender_number TEXT NOT NULL,
+          source_type TEXT NOT NULL,
+          source_message_id TEXT,
+          extracted_data_json TEXT NOT NULL,
+          source_hash TEXT,
+          media_type TEXT,
+          archive_relative_path TEXT,
+          status TEXT NOT NULL CHECK (status IN ('pending','confirmed','cancelled','duplicate','expired')),
+          expires_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS transaction_attachments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          transaction_id INTEGER NOT NULL,
+          file_id TEXT NOT NULL,
+          media_type TEXT NOT NULL,
+          relative_path TEXT NOT NULL,
+          sha256 TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(transaction_id) REFERENCES transactions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_transaction_sources_transaction ON transaction_sources(transaction_id);
+        CREATE INDEX IF NOT EXISTS idx_transaction_sources_message ON transaction_sources(source_message_id);
+        CREATE INDEX IF NOT EXISTS idx_transaction_sources_hash ON transaction_sources(source_hash);
+        CREATE INDEX IF NOT EXISTS idx_transaction_sources_duplicate ON transaction_sources(source_hash,external_reference,source_message_id);
+        CREATE INDEX IF NOT EXISTS idx_transaction_inbox_status ON transaction_inbox(status,created_at);
+        CREATE INDEX IF NOT EXISTS idx_transaction_inbox_sender ON transaction_inbox(sender_number,status);
+        CREATE INDEX IF NOT EXISTS idx_transaction_attachments_transaction ON transaction_attachments(transaction_id);
+        CREATE INDEX IF NOT EXISTS idx_transaction_attachments_sha256 ON transaction_attachments(sha256);
+        CREATE INDEX IF NOT EXISTS idx_transactions_merchant_date ON transactions(merchant,transaction_date);
+      `)
+    },
+  },
 ]
 
 /** Menjalankan migration berurutan; status dicatat hanya setelah migration sukses. */
@@ -422,7 +483,9 @@ export function runMigrations(sqlite, { backupDir, logger, now = new Date(), tim
   let backup = null
   if (!skipBackup && tableExists(sqlite, 'transactions')) {
     if (!backupDir) throw new Error('BACKUP_DIR wajib tersedia sebelum migration database lama.')
-    const prefix = pending.some((migration) => migration.version >= 8) ? 'pre-v3-migration' : 'pre-migration'
+    const prefix = pending.some((migration) => migration.version >= 15)
+      ? 'pre-v5-migration'
+      : pending.some((migration) => migration.version >= 8) ? 'pre-v3-migration' : 'pre-migration'
     backup = createPreMigrationBackup(sqlite, backupDir, { now, timezone, prefix })
     logger?.info({ sizeBytes: backup.sizeBytes }, 'Backup pre-migration berhasil diverifikasi')
   }

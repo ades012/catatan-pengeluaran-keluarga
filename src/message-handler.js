@@ -6,6 +6,7 @@ import { canonicalizeIndonesianNumber } from './config.js'
 import { maskPhone } from './logger.js'
 import { normalizeAccount, parseAccountSuffix } from './accounts.js'
 import { parseTransactionDate } from './transaction-date.js'
+import { downloadContentFromMessage } from '@whiskeysockets/baileys'
 
 function extractText(message) {
   if (typeof message?.conversation === 'string') return message.conversation
@@ -40,8 +41,18 @@ function numericTimestamp(value) {
   return Number(value)
 }
 
+async function downloadMedia(node, type, maximum) {
+  const declaredSize = numericTimestamp(node?.fileLength)
+  if (Number.isFinite(declaredSize) && declaredSize > maximum) throw new Error('MEDIA_TOO_LARGE')
+  const chunks = []; let size = 0
+  for await (const chunk of await downloadContentFromMessage(node, type)) {
+    size += chunk.length; if (size > maximum) throw new Error('MEDIA_TOO_LARGE'); chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
 /** Menangani satu pesan WhatsApp yang sudah diterima dari event notify. */
-export function createMessageHandler({ db, config, logger, handleCommand, startedAt = Date.now() }) {
+export function createMessageHandler({ db, config, logger, handleCommand, multimodal = null, startedAt = Date.now() }) {
   const seenMessageIds = new Set()
 
   return async function handleMessage(socket, message) {
@@ -59,12 +70,32 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
       logger.warn({ sender: maskPhone(sender.number) }, 'Pesan dari nomor yang tidak diizinkan diabaikan')
       return
     }
-    const text = extractText(message.message)?.trim()
-    if (!text) return
-
     const senderName = config.familyNames.get(sender.number) || message.pushName?.trim() || 'Anggota keluarga'
     const identity = { number: sender.number, jid: sender.jid, name: senderName, messageId: message.key.id }
     const reply = async (body) => socket.sendMessage(remoteJid, { text: body }, { quoted: message })
+    const image = message.message?.imageMessage
+    const audio = message.message?.audioMessage
+    if (multimodal && (image || audio)) {
+      const type = image ? 'image' : 'audio'
+      try {
+        const node = image || audio; const maximum = image ? config.maxImageSizeBytes : config.maxAudioSizeBytes
+        const buffer = await downloadMedia(node, type, maximum)
+        const result = image
+          ? await multimodal.processImage(buffer, node.mimetype, identity, message.key.id)
+          : await multimodal.processVoice(buffer, node.mimetype, identity, message.key.id)
+        await reply(result.text)
+      } catch (error) {
+        const body = error.code === 'QUEUE_FULL' ? '⚠️ Sistem sedang memproses terlalu banyak media.\n\nCoba lagi beberapa saat lagi.'
+          : error.message === 'MEDIA_TOO_LARGE' ? `❌ Ukuran ${image ? 'gambar' : 'audio'} melewati batas yang diizinkan.`
+            : image ? '❌ Foto belum berhasil dibaca.\n\nKamu bisa tetap mencatat manual, contoh:\n\nbelanja 187500'
+              : '❌ Voice note belum berhasil ditranskripsikan.\n\nCoba kirim ulang atau tulis transaksi dalam bentuk chat.'
+        logger.warn({ errorName: error?.name, mediaType: type }, 'Media gagal diproses'); await reply(body)
+      }
+      return
+    }
+
+    const text = extractText(message.message)?.trim()
+    if (!text) return
 
     const commandReply = await handleCommand(text, identity)
     if (commandReply !== null) {
@@ -77,6 +108,11 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
       logger.info({ sender: maskPhone(sender.number), command: text.split(/\s+/u)[0].toLocaleLowerCase('id-ID') }, 'Perintah berhasil diproses')
       return
     }
+
+    const statement = multimodal?.processStatement(text, identity, message.key.id)
+    if (statement) { await reply(statement.text); return }
+    const notification = multimodal?.processNotification(text, identity, message.key.id)
+    if (notification) { await reply(notification.text); return }
 
     const incomeMatch = text.match(/^pemasukan\s+(.+)$/iu)
     const transactionType = incomeMatch ? 'income' : 'expense'
@@ -108,6 +144,10 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
       createdAt: new Date().toISOString(),
       transactionType,
       account: accountResult.account,
+      sourceType: 'manual',
+      sourceMessageId: message.key.id,
+      parserVersion: 'v5',
+      qualityLevel: 'high',
       })
     } catch (error) {
       logger.warn({ sender: maskPhone(sender.number), errorName: error?.name }, 'Transaksi ditolak oleh validasi keuangan')

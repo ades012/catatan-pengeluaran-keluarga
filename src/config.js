@@ -107,6 +107,10 @@ export function loadConfig(env = process.env) {
   const monthlyReportEnabled = parseBoolean(env.MONTHLY_REPORT_ENABLED, 'MONTHLY_REPORT_ENABLED', false)
   const weeklyReportEnabled = parseBoolean(env.WEEKLY_REPORT_ENABLED, 'WEEKLY_REPORT_ENABLED', false)
   const backupEnabled = parseBoolean(env.BACKUP_ENABLED, 'BACKUP_ENABLED', true)
+  const ocrEnabled = parseBoolean(env.OCR_ENABLED, 'OCR_ENABLED', true)
+  const sttEnabled = parseBoolean(env.STT_ENABLED, 'STT_ENABLED', true)
+  const mediaStorageEnabled = parseBoolean(env.MEDIA_STORAGE_ENABLED, 'MEDIA_STORAGE_ENABLED', false)
+  const dashboardEnabled = parseBoolean(env.DASHBOARD_ENABLED, 'DASHBOARD_ENABLED', false)
   const allowedNumbers = parseAllowedNumbers(env.ALLOWED_NUMBERS)
   const adminNumbers = parseNumberSet(env.ADMIN_NUMBERS, 'ADMIN_NUMBERS')
   const monthlyReportRecipients = parseNumberSet(env.MONTHLY_REPORT_RECIPIENTS, 'MONTHLY_REPORT_RECIPIENTS', { required: monthlyReportEnabled })
@@ -119,6 +123,18 @@ export function loadConfig(env = process.env) {
   const backupDir = path.resolve(env.BACKUP_DIR?.trim() || path.join(dataDir, 'backups'))
   const exportDir = path.join(dataDir, 'exports')
   const authDir = path.resolve(env.AUTH_DIR?.trim() || './auth')
+  const mediaTempDir = path.resolve(env.MEDIA_TEMP_DIR?.trim() || path.join(dataDir, 'media-temp'))
+  const mediaArchiveDir = path.resolve(env.MEDIA_ARCHIVE_DIR?.trim() || path.join(dataDir, 'media'))
+  const sttModelPath = path.resolve(env.STT_MODEL_PATH?.trim() || './models/whisper-model.bin')
+  const ocrProvider = String(env.OCR_PROVIDER || 'local').trim().toLocaleLowerCase('id-ID')
+  const sttProvider = String(env.STT_PROVIDER || 'local').trim().toLocaleLowerCase('id-ID')
+  if (ocrProvider !== 'local') throw new Error('OCR_PROVIDER V5 hanya mendukung local.')
+  if (sttProvider !== 'local') throw new Error('STT_PROVIDER V5 hanya mendukung local.')
+  const dashboardBind = String(env.DASHBOARD_BIND || '127.0.0.1').trim()
+  if (!/^(?:127\.0\.0\.1|localhost|0\.0\.0\.0)$/u.test(dashboardBind)) throw new Error('DASHBOARD_BIND tidak valid.')
+  const dashboardUsername = String(env.DASHBOARD_USERNAME || 'admin').trim()
+  const dashboardPassword = String(env.DASHBOARD_PASSWORD || '')
+  if (dashboardEnabled && (!dashboardUsername || !dashboardPassword)) throw new Error('DASHBOARD_PASSWORD wajib diisi ketika DASHBOARD_ENABLED=true.')
   const defaultAccount = normalizeAccount(env.DEFAULT_ACCOUNT?.trim() || 'Tidak Ditentukan')
   if (!defaultAccount) throw new Error('DEFAULT_ACCOUNT tidak dikenal. Gunakan salah satu akun bawaan.')
   const config = {
@@ -152,11 +168,35 @@ export function loadConfig(env = process.env) {
     backupEnabled,
     backupTime: parseTime(env.BACKUP_TIME, 'BACKUP_TIME', '02:00'),
     backupRetentionDays: parsePositiveInteger(env.BACKUP_RETENTION_DAYS, 'BACKUP_RETENTION_DAYS', 30, 3650),
+    ocrEnabled,
+    ocrProvider,
+    sttEnabled,
+    sttProvider,
+    sttModelPath,
+    mediaStorageEnabled,
+    mediaTempDir,
+    mediaArchiveDir,
+    mediaRetentionHours: parsePositiveInteger(env.MEDIA_RETENTION_HOURS, 'MEDIA_RETENTION_HOURS', 24, 8760),
+    maxImageSizeBytes: parsePositiveInteger(env.MAX_IMAGE_SIZE_MB, 'MAX_IMAGE_SIZE_MB', 10, 100) * 1024 * 1024,
+    maxAudioSizeBytes: parsePositiveInteger(env.MAX_AUDIO_SIZE_MB, 'MAX_AUDIO_SIZE_MB', 20, 200) * 1024 * 1024,
+    receiptItemTolerance: parsePositiveInteger(env.RECEIPT_ITEM_TOLERANCE, 'RECEIPT_ITEM_TOLERANCE', 1000, 1_000_000),
+    duplicateWindowMinutes: parsePositiveInteger(env.DUPLICATE_WINDOW_MINUTES, 'DUPLICATE_WINDOW_MINUTES', 1440, 525_600),
+    dashboardEnabled,
+    dashboardBind,
+    dashboardPort: parsePositiveInteger(env.DASHBOARD_PORT, 'DASHBOARD_PORT', 3001, 65535),
+    dashboardUsername,
+    dashboardPassword,
+    dashboardPageSize: parsePositiveInteger(env.DASHBOARD_PAGE_SIZE, 'DASHBOARD_PAGE_SIZE', 50, 200),
+    inboxRetentionDays: parsePositiveInteger(env.INBOX_RETENTION_DAYS, 'INBOX_RETENTION_DAYS', 30, 365),
+    mediaProcessingConcurrency: parsePositiveInteger(env.MEDIA_PROCESSING_CONCURRENCY, 'MEDIA_PROCESSING_CONCURRENCY', 1, 4),
+    mediaProcessingMaxQueue: parsePositiveInteger(env.MEDIA_PROCESSING_MAX_QUEUE, 'MEDIA_PROCESSING_MAX_QUEUE', 20, 100),
   }
 
   ensureWritableDirectory(config.dataDir, 'Direktori data')
   ensureWritableDirectory(config.backupDir, 'Direktori backup')
   ensureWritableDirectory(config.exportDir, 'Direktori export')
   ensureWritableDirectory(config.authDir, 'Direktori auth')
+  ensureWritableDirectory(config.mediaTempDir, 'Direktori media temporary')
+  if (config.mediaStorageEnabled) ensureWritableDirectory(config.mediaArchiveDir, 'Direktori media archive')
   return config
 }

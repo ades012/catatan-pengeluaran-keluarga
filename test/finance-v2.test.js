@@ -140,6 +140,6 @@ test('database schema lama dimigrasikan dengan backup dan transaksi menjadi expe
   legacy.prepare('INSERT INTO transactions (message_id,sender_jid,sender_number,description,amount,category,transaction_date,created_at) VALUES (?,?,?,?,?,?,?,?)').run('old','x','6281234567890','Makan',1000,'Makanan & Minuman','2026-01-01T00:00:00+07:00','2026-01-01T00:00:00Z'); legacy.close()
   const db = openDatabase(filename, { backupDir, now: new Date('2026-08-06T01:02:03Z') })
   t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }) })
-  assert.equal(db.getTransaction(1).transaction_type, 'expense'); assert.equal(db.getAppliedMigrations().length, 14)
-  assert.equal(fs.readdirSync(backupDir).some((name) => /^pre-(?:v3-)?migration-/u.test(name)), true)
+  assert.equal(db.getTransaction(1).transaction_type, 'expense'); assert.equal(db.getAppliedMigrations().length, 15)
+  assert.equal(fs.readdirSync(backupDir).some((name) => /^pre-(?:(?:v3|v5)-)?migration-/u.test(name)), true)
 })

@@ -12,11 +12,14 @@
     "dev": "node --watch src/index.js",
     "test": "node --test",
     "lint": "eslint .",
-    "auth:reset": "node scripts/reset-auth.js"
+    "auth:reset": "node scripts/reset-auth.js",
+    "test:integration:ocr": "node --test test/integration-ocr.test.js",
+    "test:integration:stt": "node --test test/integration-stt.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "better-sqlite3": "13.0.3",
+    "chart.js": "4.5.0",
     "dotenv": "17.4.2",
     "pino": "10.3.1",
     "qrcode-terminal": "0.12.0"

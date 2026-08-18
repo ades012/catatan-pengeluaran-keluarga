@@ -12,11 +12,13 @@ import {
 import { parseTransactionDate } from './transaction-date.js'
 import { formatInsights, formatProjection, formatStatus, formatWeeklyReport, getFamilyBudgetStatus } from './finance-reports.js'
 import { parseSearch } from './search-parser.js'
+import { detectDuplicate } from './duplicate-detector.js'
 
 const HELP = `📖 *BANTUAN*
 
 Pilih panduan:
 • bantuan transaksi
+• bantuan media
 • bantuan budget
 • bantuan akun
 • bantuan utang
@@ -34,6 +36,14 @@ const HELP_SECTIONS = {
 • detail 125
 • edit 125 nominal 35rb
 • hapus terakhir`,
+  media: `*Input multimodal*
+• Kirim foto struk atau screenshot transaksi
+• Kirim voice note berisi satu transaksi
+• Tempel notifikasi bank/e-wallet
+• inbox / detail inbox 15
+• simpan / tetap simpan / batal
+• proses sebagai struk / proses sebagai transaksi
+• pecah struk`,
   anggaran: `*Anggaran*
 • atur anggaran makanan 2jt
 • anggaran bulan ini
@@ -194,8 +204,8 @@ function formatSearchResult(result, label, offset) {
 export function parseCommand(text) {
   const value = normalize(text)
   if (/^pemasukan\s+/u.test(value)) return null
-  if (['bantuan', 'ping', 'riwayat', 'riwayat saya', 'hapus terakhir', 'rekap hari ini', 'rekap bulan ini', 'rekap minggu ini', 'rekap minggu lalu', 'akun', 'saldo', 'saldo akun', 'rekap akun', 'rekap akun bulan ini', 'anggaran', 'anggaran bulan ini', 'budget', 'budget bulan ini', 'budget keluarga', 'budget hari ini', 'aman berapa hari ini', 'utang', 'daftar utang', 'piutang', 'daftar piutang', 'target', 'daftar target', 'insight', 'insight bulan ini', 'proyeksi', 'proyeksi bulan ini', 'status', 'cari berikutnya', 'daftar tagihan', 'status backup', 'backup sekarang', 'rebuild saldo', 'konfirmasi rebuild saldo'].includes(value)) return { name: value }
-  let match = value.match(/^bantuan (transaksi|anggaran|budget|akun|utang|target|laporan|tagihan|admin)$/u); if (match) return { name: 'bantuan bagian', section: match[1] }
+  if (['bantuan', 'ping', 'riwayat', 'riwayat saya', 'hapus terakhir', 'rekap hari ini', 'rekap bulan ini', 'rekap minggu ini', 'rekap minggu lalu', 'akun', 'saldo', 'saldo akun', 'rekap akun', 'rekap akun bulan ini', 'anggaran', 'anggaran bulan ini', 'budget', 'budget bulan ini', 'budget keluarga', 'budget hari ini', 'aman berapa hari ini', 'utang', 'daftar utang', 'piutang', 'daftar piutang', 'target', 'daftar target', 'insight', 'insight bulan ini', 'proyeksi', 'proyeksi bulan ini', 'status', 'status sistem', 'rekonsiliasi', 'aturan notifikasi', 'inbox', 'simpan', 'batal', 'tetap simpan', 'konfirmasi import', 'pecah struk', 'konfirmasi pecah struk', 'cari berikutnya', 'daftar tagihan', 'status backup', 'backup sekarang', 'rebuild saldo', 'konfirmasi rebuild saldo'].includes(value)) return { name: value }
+  let match = value.match(/^bantuan (transaksi|media|anggaran|budget|akun|utang|target|laporan|tagihan|admin)$/u); if (match) return { name: 'bantuan bagian', section: match[1] }
   match = value.match(/^tambah akun (.+) (cash|bank|ewallet|credit card|credit_card|other)$/u); if (match) return { name: 'tambah akun', account: match[1], accountType: match[2].replace(' ', '_') }
   match = value.match(/^set saldo (.+) (\S+(?:\s*(?:ribu|juta))?)$/u); if (match) return { name: 'set saldo', account: match[1], amount: match[2] }
   match = value.match(/^(utang ke|piutang) (.+)$/u); if (match) return { name: match[1] === 'utang ke' ? 'buat utang' : 'buat piutang', value: match[2] }
@@ -210,6 +220,12 @@ export function parseCommand(text) {
   match = value.match(/^hubungkan target (\d+) ke akun (.+)$/u); if (match) return { name: 'hubungkan target', id: Number(match[1]), account: match[2] }
   match = value.match(/^(?:atur budget bulanan|atur budget keluarga|budget keluarga) (.+)$/u); if (match) return { name: 'atur family budget', amount: match[1] }
   match = value.match(/^cari (.+)$/u); if (match) return { name: 'cari', query: match[1] }
+  match = value.match(/^(detail inbox|simpan inbox|hapus inbox) (\d+)$/u); if (match) return { name: match[1], id: Number(match[2]) }
+  match = value.match(/^pilih (\d+)$/u); if (match) return { name: 'pilih total', index: Number(match[1]) }
+  match = value.match(/^akun (.+)$/u); if (match) return { name: 'ubah inbox akun', value: match[1] }
+  match = value.match(/^kategori (.+)$/u); if (match) return { name: 'ubah inbox kategori', value: match[1] }
+  match = value.match(/^ubah nominal (.+)$/u); if (match) return { name: 'ubah inbox nominal', value: match[1] }
+  match = value.match(/^proses sebagai (struk|transaksi)$/u); if (match) return { name: 'ubah klasifikasi inbox', value: match[1] }
   match = value.match(/^konfirmasi hapus (\d+)$/u); if (match) return { name: 'konfirmasi hapus', id: Number(match[1]) }
   match = value.match(/^detail #?(\d+)$/u); if (match) return { name: 'detail', id: Number(match[1]) }
   match = value.match(/^edit #?(\d+) (nominal|kategori|keterangan|akun|tanggal) (.+)$/u); if (match) return { name: 'edit', id: Number(match[1]), field: match[2], value: match[3] }
@@ -240,6 +256,97 @@ export function createCommandHandler({ db, config = {}, timezone = 'Asia/Jakarta
     if (command.name === 'bantuan') return HELP
     if (command.name === 'bantuan bagian') return HELP_SECTIONS[command.section]
     if (command.name === 'ping') return `pong\nWhatsApp: ${isWhatsappConnected() ? 'terhubung' : 'belum terhubung'}\nDatabase: ${db.ping() ? 'ok' : 'bermasalah'}`
+    if (command.name === 'status sistem') {
+      if (!config.adminNumbers?.has(sender.number)) return 'Command ini hanya tersedia untuk admin.'
+      return `🛠️ *STATUS SISTEM*\n\nOCR: ${config.ocrEnabled ? 'Ready (local)' : 'Disabled'}\nSpeech-to-text: ${config.sttEnabled ? 'Configured' : 'Disabled'}\nSTT model: ${config.sttReady?.() ? 'Loaded' : 'Belum tersedia'}\nDashboard: ${config.dashboardEnabled ? 'Enabled' : 'Disabled'}\nMedia storage: ${config.mediaStorageEnabled ? 'Archive enabled' : 'Temporary only'}\nDatabase: ${db.ping() ? 'OK' : 'Error'}`
+    }
+    if (command.name === 'aturan notifikasi') {
+      if (!config.adminNumbers?.has(sender.number)) return 'Command ini hanya tersedia untuk admin.'
+      return '🏦 *ATURAN NOTIFIKASI*\n\nParser generik aktif untuk debit, kredit, transfer, QRIS, dan e-wallet. Pola bersifat internal/terbatas; regex arbitrer dari chat tidak dijalankan.'
+    }
+    if (command.name === 'rekonsiliasi') {
+      const rows = db.reconcileAccounts()
+      if (!rows.length) return '🔍 *REKONSILIASI*\n\nBelum ada akun.'
+      return `🔍 *REKONSILIASI*\n\n${rows.map((row) => {
+        const issues = []
+        if (!row.balance_initialized) issues.push('Perlu verifikasi saldo aktual')
+        if (row.current_balance !== row.ledger_balance) issues.push(`Saldo berbeda dari ledger (${formatRupiah(row.ledger_balance)})`)
+        if (row.current_balance < 0 && row.account_type !== 'credit_card') issues.push('Saldo negatif perlu diperiksa')
+        if (row.possible_duplicates) issues.push(`Ada ${row.possible_duplicates} sumber yang perlu ditinjau`)
+        return `*${row.name}*\nSaldo sistem: ${formatRupiah(row.current_balance)}\n${issues.length ? `⚠️ ${issues.join('; ')}` : '✅ Konsisten'}`
+      }).join('\n\n')}\n\nTidak ada koneksi atau login ke internet banking.`
+    }
+    if (command.name === 'inbox') {
+      const rows = db.listInbox(sender.number, { all: config.adminNumbers?.has(sender.number) })
+      return `📥 *INBOX TRANSAKSI*\n\n${rows.length ? rows.map((row) => `#${row.id}\n${row.source_type}\n${row.extractedData.merchant || row.extractedData.description || 'Perlu review'}\n${row.extractedData.amount ? formatRupiah(row.extractedData.amount) : 'Nominal belum jelas'}\nMenunggu konfirmasi`).join('\n\n') : 'Tidak ada transaksi yang menunggu konfirmasi.'}`
+    }
+    if (command.name === 'detail inbox') {
+      const row = db.getInbox(command.id, sender.number); if (!row) return 'Inbox tidak ditemukan atau bukan milik kamu.'
+      return `📥 *DETAIL INBOX #${row.id}*\n\nSumber: ${row.source_type}\nMerchant: ${row.extractedData.merchant || '-'}\nKeterangan: ${row.extractedData.description || '-'}\nNominal: ${row.extractedData.amount ? formatRupiah(row.extractedData.amount) : 'Belum jelas'}\nKategori: ${row.extractedData.category || '-'}\nAkun: ${row.extractedData.account || '-'}\nKualitas: ${row.extractedData.qualityLevel || 'low'}\nStatus: ${row.status}`
+    }
+    if (['pilih total', 'ubah inbox akun', 'ubah inbox kategori', 'ubah inbox nominal', 'ubah klasifikasi inbox'].includes(command.name)) {
+      const row = db.getLatestPendingInbox(sender.number); if (!row) return 'Tidak ada inbox pending untuk diubah.'
+      const data = { ...row.extractedData }
+      if (command.name === 'pilih total') { const amount = data.totalCandidates?.[command.index - 1]; if (!amount) return 'Pilihan total tidak valid.'; data.amount = amount; data.qualityLevel = 'medium' }
+      if (command.name === 'ubah inbox akun') { const account = db.resolveAccountName(command.value) ?? normalizeAccount(command.value); if (!account) return 'Akun tidak dikenal.'; data.account = account }
+      if (command.name === 'ubah inbox kategori') { const category = normalizeExpenseCategory(command.value); if (!category) return 'Kategori tidak dikenal.'; data.category = category }
+      if (command.name === 'ubah inbox nominal') { const amount = parseAmount(command.value, maxAmount); if (!amount) return 'Nominal tidak valid.'; data.amount = amount }
+      let sourceType = null
+      if (command.name === 'ubah klasifikasi inbox') {
+        const candidate = data.classificationCandidates?.[command.value]
+        if (!candidate) return 'Hasil gambar tidak memiliki kandidat untuk klasifikasi tersebut.'
+        Object.assign(data, candidate, { classificationUnknown: false, forcedClassification: command.value })
+        delete data.classificationCandidates
+        sourceType = command.value === 'struk' ? 'receipt' : 'screenshot'
+      }
+      db.updateInboxData(row.id, sender.number, data, nowIso, sourceType)
+      return `✅ Inbox #${row.id} diperbarui. Balas *simpan* jika data sudah benar.`
+    }
+    if (command.name === 'hapus inbox' || command.name === 'batal') {
+      const row = command.name === 'batal' ? db.getLatestPendingInbox(sender.number) : db.getInbox(command.id, sender.number)
+      if (!row || !db.setInboxStatus(row.id, sender.number, 'cancelled', nowIso)) return 'Inbox tidak ditemukan atau sudah tidak pending.'
+      return `✅ Inbox #${row.id} dibatalkan.`
+    }
+    if (command.name === 'konfirmasi import') {
+      const row = db.getLatestPendingInbox(sender.number); if (!row?.extractedData.itemsToImport) return 'Tidak ada import statement yang menunggu konfirmasi.'
+      const seen = new Set()
+      for (const item of row.extractedData.itemsToImport) {
+        const key = `${item.transactionType}|${item.amount}|${item.transactionDate}|${item.description.toLocaleLowerCase('id-ID')}`
+        if (seen.has(key) || detectDuplicate(db, { ...item, senderNumber: sender.number }, { windowMinutes: config.duplicateWindowMinutes }).level !== 'none') return '⚠️ Import dibatalkan karena ada baris duplikat atau kemungkinan duplikat.'
+        seen.add(key)
+      }
+      try {
+        const items = db.importTransactionsAtomic({ items: row.extractedData.itemsToImport, sender, messageIdPrefix: sender.messageId, sourceMessageId: row.source_message_id, now: nowIso })
+        db.setInboxStatus(row.id, sender.number, 'confirmed', nowIso); return `✅ ${items.length} transaksi statement berhasil diimpor secara atomik.`
+      } catch (error) { return `⚠️ Import dibatalkan seluruhnya: ${error.message}` }
+    }
+    if (command.name === 'pecah struk') {
+      const row = db.getLatestPendingInbox(sender.number); const data = row?.extractedData
+      if (!row || row.source_type !== 'receipt' || !data.items?.length) return 'Item struk belum berhasil dibaca.'
+      const total = data.items.reduce((sum, item) => sum + item.amount, 0)
+      if (!data.amount || Math.abs(total - data.amount) > (config.receiptItemTolerance ?? 1000)) return `⚠️ Total item ${formatRupiah(total)} tidak cocok dengan total struk ${data.amount ? formatRupiah(data.amount) : 'yang belum jelas'}. Struk tidak dapat dipecah otomatis.`
+      return `🧾 *ITEM STRUK*\n\n${data.items.map((item, index) => `${index + 1}. ${item.description} — ${formatRupiah(item.amount)}`).join('\n')}\n\nTotal item: ${formatRupiah(total)}\n\nBalas: *konfirmasi pecah struk*`
+    }
+    if (command.name === 'konfirmasi pecah struk') {
+      const row = db.getLatestPendingInbox(sender.number); const data = row?.extractedData
+      if (!row || row.source_type !== 'receipt' || !data.items?.length) return 'Tidak ada item struk yang menunggu konfirmasi.'
+      const total = data.items.reduce((sum, item) => sum + item.amount, 0)
+      if (!data.amount || Math.abs(total - data.amount) > (config.receiptItemTolerance ?? 1000)) return 'Total item tidak cocok; pemecahan dibatalkan.'
+      const items = data.items.map((item) => ({ description: item.description, amount: item.amount, category: categorizeExpense(item.description), transactionType: 'expense', transactionDate: data.transactionDate || toJakartaIso(now, timezone), account: data.account || config.defaultAccount, qualityLevel: 'medium', merchant: data.merchant }))
+      try { const saved = db.importTransactionsAtomic({ items, sender, messageIdPrefix: `${sender.messageId}:split`, sourceMessageId: row.source_message_id, now: nowIso, sourceType: 'receipt' }); db.setInboxStatus(row.id, sender.number, 'confirmed', nowIso); return `✅ Struk dipecah menjadi ${saved.length} transaksi.` }
+      catch (error) { return `⚠️ Pemecahan dibatalkan seluruhnya: ${error.message}` }
+    }
+    if (['simpan', 'simpan inbox', 'tetap simpan'].includes(command.name)) {
+      const row = command.name === 'simpan inbox' ? db.getInbox(command.id, sender.number) : db.getLatestPendingInbox(sender.number)
+      if (!row) return 'Inbox tidak ditemukan atau bukan milik kamu.'
+      if (row.extractedData.itemsToImport) return 'Gunakan *konfirmasi import* untuk statement.'
+      if (!row.extractedData.amount || !row.extractedData.description || !row.extractedData.transactionType) return 'Data belum lengkap. Perbaiki nominal/keterangan sebelum disimpan.'
+      try {
+        const result = db.confirmInbox({ id: row.id, sender, messageId: sender.messageId, now: nowIso, transactionDate: toJakartaIso(now, timezone), force: command.name === 'tetap simpan' })
+        if (!result.inserted) return result.reason === 'possible_duplicate' ? `⚠️ Kemungkinan duplikat transaksi #${result.duplicateId}. Balas *tetap simpan* atau *batal*.` : 'Inbox tidak dapat disimpan atau sudah diproses.'
+        return `✅ Transaksi dari inbox berhasil dicatat.\n\nID: #${result.transaction.id}\nKeterangan: ${result.transaction.description}\nNominal: ${formatRupiah(result.transaction.amount)}`
+      } catch (error) { return `⚠️ ${error.message}` }
+    }
     if (['akun', 'saldo', 'saldo akun'].includes(command.name)) return formatAccounts(db)
     if (command.name === 'tambah akun') {
       try {
@@ -375,10 +482,13 @@ export function createCommandHandler({ db, config = {}, timezone = 'Asia/Jakarta
     }
     if (command.name === 'detail') {
       const x = db.getTransaction(command.id); if (!x) return 'Transaksi tidak ditemukan.'
+      const source = db.getTransactionSources(x.id).at(-1)
+      const sourceText = source ? ({ manual: 'Chat manual', receipt: 'Foto struk', screenshot: 'Screenshot transaksi', voice: 'Voice note', bank_notification: 'Notifikasi bank', recurring: 'Transaksi rutin', subscription: 'Subscription', csv_import: 'Import statement', system: 'Sistem' })[source.source_type] : 'Data lama'
       return [`🧾 *Detail Transaksi #${x.id}*`, '', `Jenis: ${{ expense: 'Pengeluaran', income: 'Pemasukan', transfer: 'Transfer', adjustment: 'Penyesuaian', goal_transfer: 'Transfer Target' }[x.transaction_type]}`,
         `Keterangan: ${x.description}`, `Kategori: ${x.category}`, `Nominal: ${formatRupiah(x.amount)}`,
         x.transaction_type === 'transfer' ? `Akun: ${x.source_account} → ${x.destination_account}` : `Akun: ${x.account}`,
-        `Pencatat: ${x.sender_name || 'Anggota keluarga'}`, `Tanggal: ${formatDateTime(x.transaction_date, timezone)}`].join('\n')
+        `Pencatat: ${x.sender_name || 'Anggota keluarga'}`, `Tanggal: ${formatDateTime(x.transaction_date, timezone)}`,
+        `Sumber: ${sourceText || source?.source_type}`, ...(x.merchant ? [`Merchant: ${x.merchant}`] : []), ...(source?.external_reference ? [`Referensi: ${source.external_reference}`] : []), `Dibuat: ${formatDateTime(x.created_at, timezone)}`].join('\n')
     }
     if (command.name === 'hapus terakhir') {
       const x = db.getLastOwned(sender.number); if (!x) return 'Tidak ada transaksi milik Anda yang dapat dihapus.'
@@ -403,7 +513,8 @@ export function createCommandHandler({ db, config = {}, timezone = 'Asia/Jakarta
       try {
         const result = db.insertTransaction({ messageId: sender.messageId, senderJid: sender.jid, senderNumber: sender.number, senderName: sender.name,
           description: `Transfer ${source} ke ${destination}`, amount, category: 'Transfer', transactionDate: toJakartaIso(now, timezone), rawMessage: text,
-          createdAt: nowIso, transactionType: 'transfer', account: null, sourceAccount: source, destinationAccount: destination })
+          createdAt: nowIso, transactionType: 'transfer', account: null, sourceAccount: source, destinationAccount: destination,
+          sourceType: 'manual', sourceMessageId: sender.messageId, parserVersion: 'v5', qualityLevel: 'high' })
         const balance = db.getFinancialAccount(source)
         const warning = config.accountBalanceWarningEnabled && balance?.current_balance < 0 ? `\n\n⚠️ Saldo ${balance.name} menjadi ${formatRupiah(balance.current_balance)}.` : ''
         return result.inserted ? `✅ *Transfer berhasil dicatat*\n\nID: #${result.transaction.id}\n${source} → ${destination}\nNominal: ${formatRupiah(amount)}${warning}` : null

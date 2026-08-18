@@ -35,7 +35,7 @@ export function createMonthlyReport(db, year, month) {
 }
 
 /** Scheduler monolith; runOnce diekspor agar dapat diuji tanpa timer/internet. */
-export function createScheduler({ db, config, logger, sendText, clock = () => new Date(), intervalMs = 60_000 }) {
+export function createScheduler({ db, config, logger, sendText, mediaStore = null, clock = () => new Date(), intervalMs = 60_000 }) {
   let timer = null; let running = false
   const reportAttempts = new Map()
   async function runOnce() {
@@ -43,6 +43,9 @@ export function createScheduler({ db, config, logger, sendText, clock = () => ne
     const now = clock(); const p = jakartaParts(now, config.timezone); const period = { year: Number(p.year), month: Number(p.month) }
     try {
       cleanupExports(config.exportDir, now.getTime())
+      db.cleanupPendingActions(now.toISOString())
+      db.cleanupInbox?.(now.toISOString(), new Date(now.getTime() - (config.inboxRetentionDays ?? 30) * 86_400_000).toISOString())
+      try { mediaStore?.cleanupOld(now.getTime()) } catch (error) { logger.warn({ errorName: error?.name }, 'Cleanup media gagal') }
       if (config.monthlyReportEnabled && hasReachedTime(now, config.timezone, config.monthlyReportTime) && isLastDay(now, config.timezone)) {
         const report = createMonthlyReport(db, period.year, period.month)
         for (const recipient of config.monthlyReportRecipients) {

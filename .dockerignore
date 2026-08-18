@@ -11,3 +11,6 @@ npm-debug.log*
 coverage
 test
 README.md
+data/media/*
+data/media-temp/*
+models/*

@@ -48,10 +48,10 @@ export function openDatabase(filename, options = {}) {
     insert: sqlite.prepare(`INSERT OR IGNORE INTO transactions
       (message_id, sender_jid, sender_number, sender_name, description, amount, category,
        transaction_date, raw_message, created_at, transaction_type, account, source_account,
-       destination_account, recurring_bill_id, updated_at)
+       destination_account, recurring_bill_id, updated_at, quality_level, merchant)
       VALUES (@messageId, @senderJid, @senderNumber, @senderName, @description, @amount, @category,
        @transactionDate, @rawMessage, @createdAt, @transactionType, @account, @sourceAccount,
-       @destinationAccount, @recurringBillId, @updatedAt)`),
+       @destinationAccount, @recurringBillId, @updatedAt, @qualityLevel, @merchant)`),
     byMessageId: sqlite.prepare('SELECT * FROM transactions WHERE message_id = ?'),
     byId: sqlite.prepare('SELECT * FROM transactions WHERE id = ? AND deleted_at IS NULL'),
     byIdOwned: sqlite.prepare('SELECT * FROM transactions WHERE id = ? AND sender_number = ? AND deleted_at IS NULL'),
@@ -153,7 +153,7 @@ export function openDatabase(filename, options = {}) {
   const insertWithAudit = sqlite.transaction((transaction) => {
     const values = {
       transactionType: 'expense', account: 'Tidak Ditentukan', sourceAccount: null, destinationAccount: null,
-      recurringBillId: null, updatedAt: null, ...transaction,
+      recurringBillId: null, updatedAt: null, qualityLevel: null, merchant: null, ...transaction,
     }
     assertTransaction(values)
     const result = statements.insert.run(values)
@@ -161,6 +161,10 @@ export function openDatabase(filename, options = {}) {
     if (result.changes === 1) {
       statements.audit.run(row.id, 'create', null, JSON.stringify(auditData(row)), transaction.senderNumber, transaction.createdAt)
       applyTransactionLedger(row, values)
+      if (transaction.sourceType) sqlite.prepare(`INSERT INTO transaction_sources
+        (transaction_id,source_type,source_message_id,source_hash,media_type,original_filename,external_reference,parser_version,confidence,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(row.id, transaction.sourceType, transaction.sourceMessageId ?? transaction.messageId, transaction.sourceHash ?? null,
+          transaction.mediaType ?? null, null, transaction.externalReference ?? null, transaction.parserVersion ?? 'v5', transaction.qualityLevel ?? 'high', transaction.createdAt)
     }
     return { inserted: result.changes === 1, transaction: row }
   })
@@ -540,6 +544,110 @@ export function openDatabase(filename, options = {}) {
     getDailyExpenseTotals(start, end) {
       return sqlite.prepare(`SELECT substr(transaction_date,1,10) day,SUM(amount) total FROM transactions
         WHERE deleted_at IS NULL AND transaction_type='expense' AND transaction_date>=? AND transaction_date<? GROUP BY day ORDER BY total DESC`).all(start, end)
+    },
+    addTransactionSource({ transactionId, sourceType, sourceMessageId = null, sourceHash = null, mediaType = null, originalFilename = null, externalReference = null, parserVersion = 'v5', confidence = null, createdAt }) {
+      const result = sqlite.prepare(`INSERT INTO transaction_sources
+        (transaction_id,source_type,source_message_id,source_hash,media_type,original_filename,external_reference,parser_version,confidence,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(transactionId, sourceType, sourceMessageId, sourceHash, mediaType, originalFilename ? path.basename(originalFilename) : null, externalReference, parserVersion, confidence, createdAt)
+      return sqlite.prepare('SELECT * FROM transaction_sources WHERE id=?').get(result.lastInsertRowid)
+    },
+    getTransactionSources(transactionId) {
+      return sqlite.prepare('SELECT * FROM transaction_sources WHERE transaction_id=? ORDER BY id').all(transactionId)
+    },
+    findExactSourceDuplicate({ sourceMessageId = null, sourceHash = null, externalReference = null }) {
+      if (!sourceMessageId && !sourceHash && !externalReference) return null
+      return sqlite.prepare(`SELECT t.* FROM transaction_sources s JOIN transactions t ON t.id=s.transaction_id
+        WHERE t.deleted_at IS NULL AND ((? IS NOT NULL AND s.source_message_id=?) OR (? IS NOT NULL AND s.source_hash=?) OR (? IS NOT NULL AND s.external_reference=?))
+        ORDER BY t.id DESC LIMIT 1`).get(sourceMessageId, sourceMessageId, sourceHash, sourceHash, externalReference, externalReference) ?? null
+    },
+    findDuplicateCandidates(amount, start, end, senderNumber = null) {
+      return sqlite.prepare(`SELECT * FROM transactions WHERE deleted_at IS NULL AND amount=? AND transaction_date>=? AND transaction_date<=?
+        AND (? IS NULL OR sender_number=?) ORDER BY id DESC LIMIT 20`).all(amount, start, end, senderNumber, senderNumber)
+    },
+    createInbox({ senderNumber, sourceType, sourceMessageId = null, extractedData, sourceHash = null, mediaType = null, archiveRelativePath = null, expiresAt = null, createdAt }) {
+      const result = sqlite.prepare(`INSERT INTO transaction_inbox
+        (sender_number,source_type,source_message_id,extracted_data_json,source_hash,media_type,archive_relative_path,status,expires_at,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,'pending',?,?,?)`).run(senderNumber, sourceType, sourceMessageId, JSON.stringify(extractedData), sourceHash, mediaType, archiveRelativePath, expiresAt, createdAt, createdAt)
+      return this.getInbox(Number(result.lastInsertRowid), senderNumber)
+    },
+    getInbox(id, senderNumber = null) {
+      const row = sqlite.prepare('SELECT * FROM transaction_inbox WHERE id=? AND (? IS NULL OR sender_number=?)').get(id, senderNumber, senderNumber)
+      if (!row) return null
+      try { return { ...row, extractedData: JSON.parse(row.extracted_data_json) } } catch { return { ...row, extractedData: {} } }
+    },
+    getLatestPendingInbox(senderNumber) {
+      const row = sqlite.prepare("SELECT id FROM transaction_inbox WHERE sender_number=? AND status='pending' ORDER BY id DESC LIMIT 1").get(senderNumber)
+      return row ? this.getInbox(row.id, senderNumber) : null
+    },
+    findPendingInboxDuplicate(senderNumber, sourceMessageId = null, sourceHash = null) {
+      const row = sqlite.prepare(`SELECT id FROM transaction_inbox WHERE sender_number=? AND status='pending'
+        AND ((? IS NOT NULL AND source_message_id=?) OR (? IS NOT NULL AND source_hash=?)) ORDER BY id DESC LIMIT 1`)
+        .get(senderNumber, sourceMessageId, sourceMessageId, sourceHash, sourceHash)
+      return row ? this.getInbox(row.id, senderNumber) : null
+    },
+    listInbox(senderNumber, { all = false, limit = 20 } = {}) {
+      const rows = all
+        ? sqlite.prepare("SELECT id FROM transaction_inbox WHERE status='pending' ORDER BY id DESC LIMIT ?").all(limit)
+        : sqlite.prepare("SELECT id FROM transaction_inbox WHERE sender_number=? AND status='pending' ORDER BY id DESC LIMIT ?").all(senderNumber, limit)
+      return rows.map((row) => this.getInbox(row.id))
+    },
+    updateInboxData(id, senderNumber, extractedData, now, sourceType = null) {
+      if (sourceType !== null && !['receipt', 'screenshot', 'voice', 'bank_notification', 'csv_import'].includes(sourceType)) throw new Error('Tipe sumber inbox tidak valid.')
+      const result = sqlite.prepare("UPDATE transaction_inbox SET extracted_data_json=?,source_type=COALESCE(?,source_type),updated_at=? WHERE id=? AND sender_number=? AND status='pending'")
+        .run(JSON.stringify(extractedData), sourceType, now, id, senderNumber)
+      return result.changes ? this.getInbox(id, senderNumber) : null
+    },
+    setInboxStatus(id, senderNumber, status, now) {
+      if (!['confirmed', 'cancelled', 'duplicate', 'expired'].includes(status)) throw new Error('Status inbox tidak valid.')
+      return sqlite.prepare("UPDATE transaction_inbox SET status=?,updated_at=? WHERE id=? AND sender_number=? AND status='pending'").run(status, now, id, senderNumber).changes === 1
+    },
+    confirmInbox({ id, sender, messageId, now, transactionDate, force = false }) {
+      return sqlite.transaction(() => {
+        const inbox = this.getInbox(id, sender.number)
+        if (!inbox || inbox.status !== 'pending' || (inbox.expires_at && inbox.expires_at <= now)) return { inserted: false, reason: 'unavailable' }
+        const data = inbox.extractedData
+        if (!force && data.possibleDuplicateId) return { inserted: false, reason: 'possible_duplicate', duplicateId: data.possibleDuplicateId }
+        const result = insertWithAudit({ messageId, senderJid: sender.jid, senderNumber: sender.number, senderName: sender.name,
+          description: data.description, amount: data.amount, category: data.category, transactionDate: data.transactionDate || transactionDate,
+          rawMessage: null, createdAt: now, transactionType: data.transactionType || 'expense', account: data.account || 'Tidak Ditentukan',
+          sourceAccount: data.sourceAccount || null, destinationAccount: data.destinationAccount || null, qualityLevel: data.qualityLevel || 'low', merchant: data.merchant || null })
+        if (!result.inserted) return { inserted: false, reason: 'duplicate_message', transaction: result.transaction }
+        this.addTransactionSource({ transactionId: result.transaction.id, sourceType: inbox.source_type, sourceMessageId: inbox.source_message_id,
+          sourceHash: inbox.source_hash, mediaType: inbox.media_type, externalReference: data.externalReference || null, parserVersion: 'v5', confidence: data.qualityLevel || 'low', createdAt: now })
+        if (inbox.archive_relative_path) sqlite.prepare(`INSERT INTO transaction_attachments
+          (transaction_id,file_id,media_type,relative_path,sha256,created_at) VALUES (?,?,?,?,?,?)`)
+          .run(result.transaction.id, path.parse(inbox.archive_relative_path).name, inbox.media_type, inbox.archive_relative_path, inbox.source_hash, now)
+        sqlite.prepare("UPDATE transaction_inbox SET status='confirmed',updated_at=? WHERE id=?").run(now, inbox.id)
+        return result
+      })()
+    },
+    importTransactionsAtomic({ items, sender, messageIdPrefix, sourceMessageId, now, sourceType = 'csv_import' }) {
+      return sqlite.transaction(() => items.map((item, index) => {
+        const result = insertWithAudit({ ...item, messageId: `${messageIdPrefix}:${index}`, senderJid: sender.jid, senderNumber: sender.number,
+          senderName: sender.name, rawMessage: null, createdAt: now, account: item.account || 'Tidak Ditentukan' })
+        if (!result.inserted) throw new Error('Import mengandung transaksi duplikat.')
+        this.addTransactionSource({ transactionId: result.transaction.id, sourceType, sourceMessageId, parserVersion: 'v5', confidence: 'medium', createdAt: now })
+        return result.transaction
+      }))()
+    },
+    cleanupInbox(now, retentionCutoff) {
+      sqlite.prepare("UPDATE transaction_inbox SET status='expired',updated_at=? WHERE status='pending' AND expires_at IS NOT NULL AND expires_at<=?").run(now, now)
+      return sqlite.prepare("DELETE FROM transaction_inbox WHERE status!='pending' AND updated_at<?").run(retentionCutoff).changes
+    },
+    listAttachments(transactionId) {
+      return sqlite.prepare('SELECT * FROM transaction_attachments WHERE transaction_id=? ORDER BY id').all(transactionId)
+    },
+    getDashboardOverview(start, end) {
+      const summary = this.getFinancialSummary(start, end)
+      const accountTotal = sqlite.prepare('SELECT COALESCE(SUM(current_balance),0) total FROM financial_accounts WHERE deleted_at IS NULL AND is_active=1').get().total
+      const debts = sqlite.prepare("SELECT type,COALESCE(SUM(remaining_amount),0) total FROM debts WHERE deleted_at IS NULL AND status IN ('active','partial') GROUP BY type").all()
+      return { ...summary, accountTotal, debt: debts.find((row) => row.type === 'debt')?.total ?? 0, receivable: debts.find((row) => row.type === 'receivable')?.total ?? 0 }
+    },
+    reconcileAccounts() {
+      return sqlite.prepare(`SELECT a.*,
+        COALESCE((SELECT SUM(CASE WHEN l.direction='credit' THEN l.amount ELSE -l.amount END) FROM account_ledger l WHERE l.account_id=a.id),0) ledger_balance,
+        (SELECT COUNT(*) FROM transactions t JOIN transaction_sources s ON s.transaction_id=t.id WHERE t.deleted_at IS NULL AND (lower(t.account)=a.normalized_name OR lower(t.source_account)=a.normalized_name) AND s.source_type IN ('receipt','screenshot','bank_notification','csv_import') AND t.id IN (SELECT transaction_id FROM transaction_sources GROUP BY transaction_id HAVING COUNT(*)>1)) possible_duplicates
+        FROM financial_accounts a WHERE a.deleted_at IS NULL ORDER BY a.name`).all()
     },
     recordBackup({ backupType, filename, sizeBytes, status, createdAt }) {
       sqlite.prepare(`INSERT INTO backup_logs (backup_type,filename,size_bytes,status,created_at) VALUES (?,?,?,?,?)`)

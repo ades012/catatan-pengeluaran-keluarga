@@ -9,11 +9,15 @@ services:
       - .env
     environment:
       TZ: Asia/Jakarta
+      # Listener internal container; port host di bawah tetap hanya localhost.
+      DASHBOARD_BIND: 0.0.0.0
     volumes:
       - ./data:/app/data
       - ./auth:/app/auth
+      - ./models:/app/models:ro
     ports:
       - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
+      - "127.0.0.1:${DASHBOARD_PORT:-3001}:${DASHBOARD_PORT:-3001}"
     logging:
       driver: json-file
       options:

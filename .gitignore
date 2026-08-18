@@ -10,3 +10,9 @@ auth/*
 npm-debug.log*
 coverage/
 data/exports/
+data/media/*
+!data/media/.gitkeep
+data/media-temp/*
+!data/media-temp/.gitkeep
+models/*
+!models/.gitkeep

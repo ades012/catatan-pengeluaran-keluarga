@@ -6,12 +6,19 @@ import { createMessageHandler } from './message-handler.js'
 import { createWhatsAppClient } from './whatsapp.js'
 import { createHealthServer } from './health.js'
 import { createScheduler } from './scheduler.js'
+import { createDashboardServer } from './dashboard.js'
+import { createLocalOcrProvider } from './services/ocr/local-ocr-provider.js'
+import { createLocalSttProvider } from './services/stt/local-stt-provider.js'
+import { createMediaStore } from './media.js'
+import { createProcessingQueue } from './processing-queue.js'
+import { createMultimodalProcessor } from './multimodal.js'
 
 let logger = createLogger(process.env.LOG_LEVEL || 'info')
 let db
 let whatsapp
 let health
 let scheduler
+let dashboard
 let shuttingDown = false
 
 async function shutdown(signal, exitCode = 0) {
@@ -20,6 +27,7 @@ async function shutdown(signal, exitCode = 0) {
   logger.info({ signal }, 'Memulai graceful shutdown')
   try {
     await health?.stop()
+    await dashboard?.stop()
     scheduler?.stop()
     await whatsapp?.stop()
     db?.close()
@@ -44,8 +52,15 @@ async function main() {
   db = openDatabase(config.dbPath, { backupDir: config.backupDir, logger, timezone: config.timezone, allowNegativeBalance: config.allowNegativeBalance })
   logger.info({ migrationsApplied: db.migrationResult.applied }, 'Database berhasil dibuka')
 
+  const ocrProvider = createLocalOcrProvider()
+  const sttProvider = createLocalSttProvider({ modelPath: config.sttModelPath })
+  config.sttReady = () => sttProvider.ready()
+  if (config.sttEnabled && !sttProvider.ready()) logger.warn('STT tidak aktif: model tidak ditemukan.')
+  const mediaStore = createMediaStore(config)
+  const queue = createProcessingQueue({ concurrency: config.mediaProcessingConcurrency, maximum: config.mediaProcessingMaxQueue })
+  const multimodal = createMultimodalProcessor({ db, config, logger, ocrProvider, sttProvider, mediaStore, queue })
   const commandHandler = createCommandHandler({ db, config, timezone: config.timezone, isWhatsappConnected: () => whatsapp?.isConnected() ?? false })
-  const messageHandler = createMessageHandler({ db, config, logger, handleCommand: commandHandler })
+  const messageHandler = createMessageHandler({ db, config, logger, handleCommand: commandHandler, multimodal })
   whatsapp = createWhatsAppClient({
     authDir: config.authDir,
     pairingMode: config.pairingMode,
@@ -56,8 +71,10 @@ async function main() {
   health = createHealthServer({ port: config.port, whatsapp, db, logger })
   await health.start()
   logger.info({ port: config.port }, 'Health server aktif')
+  dashboard = createDashboardServer({ db, config, logger })
+  if (await dashboard.start()) logger.info({ bind: config.dashboardBind, port: config.dashboardPort }, 'Dashboard read-only aktif')
   await whatsapp.start()
-  scheduler = createScheduler({ db, config, logger, sendText: (number, text) => whatsapp.sendText(number, text) })
+  scheduler = createScheduler({ db, config, logger, mediaStore, sendText: (number, text) => whatsapp.sendText(number, text) })
   scheduler.start()
 }
 
