@@ -10,10 +10,10 @@ export function normalizeAccount(value) {
 }
 
 /** Mengambil suffix "via akun" tanpa mengganggu deskripsi. */
-export function parseAccountSuffix(text, fallback = 'Tidak Ditentukan') {
+export function parseAccountSuffix(text, fallback = 'Tidak Ditentukan', resolver = normalizeAccount) {
   const match = String(text).trim().match(/^(.*?)\s+via\s+(.+?)\s*$/iu)
   if (!match) return { ok: true, text: String(text).trim(), account: fallback }
-  const account = normalizeAccount(match[2])
+  const account = resolver(match[2])
   if (!account) return { ok: false, message: `Akun "${match[2]}" tidak dikenal. Ketik *akun* untuk melihat daftar.` }
   return { ok: true, text: match[1].trim(), account }
 }

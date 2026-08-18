@@ -19,9 +19,9 @@ function timestampForFilename(date, timezone) {
 }
 
 /** Membuat snapshot konsisten dengan SQLite VACUUM INTO sebelum migration. */
-export function createPreMigrationBackup(sqlite, backupDir, { now = new Date(), timezone = 'Asia/Jakarta' } = {}) {
+export function createPreMigrationBackup(sqlite, backupDir, { now = new Date(), timezone = 'Asia/Jakarta', prefix = 'pre-migration' } = {}) {
   fs.mkdirSync(backupDir, { recursive: true })
-  const base = `pre-migration-${timestampForFilename(now, timezone)}`
+  const base = `${prefix}-${timestampForFilename(now, timezone)}`
   let destination = path.join(backupDir, `${base}.db`)
   let suffix = 1
   while (fs.existsSync(destination)) destination = path.join(backupDir, `${base}-${suffix++}.db`)
@@ -223,6 +223,191 @@ const MIGRATIONS = [
       `)
     },
   },
+  {
+    version: 8,
+    name: '008_financial_accounts',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS financial_accounts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          normalized_name TEXT NOT NULL,
+          account_type TEXT NOT NULL CHECK (account_type IN ('cash','bank','ewallet','credit_card','other')),
+          initial_balance INTEGER NOT NULL DEFAULT 0,
+          current_balance INTEGER NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'IDR',
+          balance_initialized INTEGER NOT NULL DEFAULT 0 CHECK (balance_initialized IN (0,1)),
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_accounts_normalized_active
+          ON financial_accounts(normalized_name) WHERE deleted_at IS NULL;
+      `)
+      const values = sqlite.prepare(`SELECT account AS name FROM transactions WHERE account IS NOT NULL AND trim(account)<>'' AND lower(trim(account))<>'tidak ditentukan'
+        UNION SELECT source_account FROM transactions WHERE source_account IS NOT NULL AND trim(source_account)<>''
+        UNION SELECT destination_account FROM transactions WHERE destination_account IS NOT NULL AND trim(destination_account)<>''`).all()
+      const insert = sqlite.prepare(`INSERT OR IGNORE INTO financial_accounts
+        (name,normalized_name,account_type,initial_balance,current_balance,currency,balance_initialized,is_active,created_by,created_at,updated_at)
+        VALUES (?,?,?,?,?,'IDR',0,1,'migration',?,?)`)
+      const now = new Date().toISOString()
+      for (const row of values) {
+        const name = String(row.name).trim().replace(/\s+/g, ' ')
+        const normalized = name.toLocaleLowerCase('id-ID')
+        const type = /cash|tunai|dompet/iu.test(name) ? 'cash' : /gopay|dana|ovo|shopeepay/iu.test(name) ? 'ewallet' : /kartu kredit/iu.test(name) ? 'credit_card' : 'bank'
+        insert.run(name, normalized, type, 0, 0, now, now)
+      }
+    },
+  },
+  {
+    version: 9,
+    name: '009_account_ledger',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS account_ledger (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          account_id INTEGER NOT NULL,
+          transaction_id INTEGER,
+          entry_type TEXT NOT NULL CHECK (entry_type IN ('credit','debit','adjustment')),
+          direction TEXT NOT NULL CHECK (direction IN ('credit','debit')),
+          amount INTEGER NOT NULL CHECK (amount > 0),
+          balance_after INTEGER,
+          reference_type TEXT NOT NULL,
+          reference_id INTEGER,
+          description TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(account_id) REFERENCES financial_accounts(id),
+          FOREIGN KEY(transaction_id) REFERENCES transactions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_account_ledger_account ON account_ledger(account_id,id);
+        CREATE INDEX IF NOT EXISTS idx_account_ledger_transaction ON account_ledger(transaction_id);
+        CREATE TABLE IF NOT EXISTS finance_audit_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_type TEXT NOT NULL,
+          entity_id INTEGER,
+          action TEXT NOT NULL,
+          old_data_json TEXT,
+          new_data_json TEXT,
+          changed_by TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_finance_audit_entity ON finance_audit_logs(entity_type,entity_id);
+      `)
+    },
+  },
+  {
+    version: 10,
+    name: '010_debts_and_receivables',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS debts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          type TEXT NOT NULL CHECK (type IN ('debt','receivable')),
+          person_name TEXT NOT NULL,
+          description TEXT NOT NULL,
+          original_amount INTEGER NOT NULL CHECK (original_amount > 0),
+          remaining_amount INTEGER NOT NULL CHECK (remaining_amount >= 0),
+          due_date TEXT,
+          status TEXT NOT NULL CHECK (status IN ('active','paid','partial','cancelled')),
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          settled_at TEXT,
+          deleted_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_debts_type_status ON debts(type,status);
+        CREATE TABLE IF NOT EXISTS debt_payments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          debt_id INTEGER NOT NULL,
+          amount INTEGER NOT NULL CHECK (amount > 0),
+          account TEXT NOT NULL,
+          transaction_id INTEGER,
+          notes TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(debt_id) REFERENCES debts(id),
+          FOREIGN KEY(transaction_id) REFERENCES transactions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_debt_payments_debt ON debt_payments(debt_id,id);
+      `)
+    },
+  },
+  {
+    version: 11,
+    name: '011_financial_goals',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS financial_goals (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          target_amount INTEGER NOT NULL CHECK (target_amount > 0),
+          current_amount INTEGER NOT NULL DEFAULT 0 CHECK (current_amount >= 0),
+          target_date TEXT,
+          linked_account_id INTEGER,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','completed','cancelled')),
+          completion_notified INTEGER NOT NULL DEFAULT 0 CHECK (completion_notified IN (0,1)),
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          completed_at TEXT,
+          deleted_at TEXT,
+          FOREIGN KEY(linked_account_id) REFERENCES financial_accounts(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_goals_status ON financial_goals(status);
+        CREATE TABLE IF NOT EXISTS goal_contributions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          goal_id INTEGER NOT NULL,
+          amount INTEGER NOT NULL CHECK (amount > 0),
+          source_account TEXT,
+          transaction_id INTEGER,
+          notes TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(goal_id) REFERENCES financial_goals(id),
+          FOREIGN KEY(transaction_id) REFERENCES transactions(id)
+        );
+      `)
+    },
+  },
+  {
+    version: 12,
+    name: '012_family_budget',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS monthly_family_budgets (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          year INTEGER NOT NULL,
+          month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+          amount INTEGER NOT NULL CHECK (amount > 0),
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(year,month)
+        );
+      `)
+    },
+  },
+  {
+    version: 13,
+    name: '013_weekly_reports',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS idx_scheduled_reports_period ON scheduled_report_logs(report_type,year,month,recipient_number,status);
+      `)
+    },
+  },
+  {
+    version: 14,
+    name: '014_search_sessions',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS idx_transactions_search_account ON transactions(account,transaction_date);
+        CREATE INDEX IF NOT EXISTS idx_transactions_description ON transactions(description);
+      `)
+    },
+  },
 ]
 
 /** Menjalankan migration berurutan; status dicatat hanya setelah migration sukses. */
@@ -237,7 +422,8 @@ export function runMigrations(sqlite, { backupDir, logger, now = new Date(), tim
   let backup = null
   if (!skipBackup && tableExists(sqlite, 'transactions')) {
     if (!backupDir) throw new Error('BACKUP_DIR wajib tersedia sebelum migration database lama.')
-    backup = createPreMigrationBackup(sqlite, backupDir, { now, timezone })
+    const prefix = pending.some((migration) => migration.version >= 8) ? 'pre-v3-migration' : 'pre-migration'
+    backup = createPreMigrationBackup(sqlite, backupDir, { now, timezone, prefix })
     logger?.info({ sizeBytes: backup.sizeBytes }, 'Backup pre-migration berhasil diverifikasi')
   }
 

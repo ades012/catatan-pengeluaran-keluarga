@@ -21,6 +21,12 @@ function parsePositiveInteger(value, name, fallback, maximum = Number.MAX_SAFE_I
   return raw
 }
 
+function parseIntegerRange(value, name, fallback, minimum, maximum) {
+  const raw = value === undefined || value === '' ? fallback : Number(value)
+  if (!Number.isSafeInteger(raw) || raw < minimum || raw > maximum) throw new Error(`${name} harus berupa bilangan bulat ${minimum}-${maximum}.`)
+  return raw
+}
+
 function parseAllowedNumbers(value) {
   const rawItems = String(value ?? '').split(',').map((item) => item.trim()).filter(Boolean)
   if (rawItems.length === 0) {
@@ -99,12 +105,14 @@ export function loadConfig(env = process.env) {
   }
 
   const monthlyReportEnabled = parseBoolean(env.MONTHLY_REPORT_ENABLED, 'MONTHLY_REPORT_ENABLED', false)
+  const weeklyReportEnabled = parseBoolean(env.WEEKLY_REPORT_ENABLED, 'WEEKLY_REPORT_ENABLED', false)
   const backupEnabled = parseBoolean(env.BACKUP_ENABLED, 'BACKUP_ENABLED', true)
   const allowedNumbers = parseAllowedNumbers(env.ALLOWED_NUMBERS)
   const adminNumbers = parseNumberSet(env.ADMIN_NUMBERS, 'ADMIN_NUMBERS')
   const monthlyReportRecipients = parseNumberSet(env.MONTHLY_REPORT_RECIPIENTS, 'MONTHLY_REPORT_RECIPIENTS', { required: monthlyReportEnabled })
-  for (const number of [...adminNumbers, ...monthlyReportRecipients]) {
-    if (!allowedNumbers.has(number)) throw new Error('ADMIN_NUMBERS dan MONTHLY_REPORT_RECIPIENTS harus tercantum di ALLOWED_NUMBERS.')
+  const weeklyReportRecipients = parseNumberSet(env.WEEKLY_REPORT_RECIPIENTS, 'WEEKLY_REPORT_RECIPIENTS')
+  for (const number of [...adminNumbers, ...monthlyReportRecipients, ...weeklyReportRecipients]) {
+    if (!allowedNumbers.has(number)) throw new Error('Nomor admin dan penerima laporan harus tercantum di ALLOWED_NUMBERS.')
   }
   const dbPath = path.resolve(env.DB_PATH?.trim() || './data/expenses.db')
   const dataDir = path.dirname(dbPath)
@@ -134,6 +142,13 @@ export function loadConfig(env = process.env) {
     monthlyReportEnabled,
     monthlyReportTime: parseTime(env.MONTHLY_REPORT_TIME, 'MONTHLY_REPORT_TIME', '20:00'),
     monthlyReportRecipients,
+    weeklyReportEnabled,
+    weeklyReportDay: parseIntegerRange(env.WEEKLY_REPORT_DAY, 'WEEKLY_REPORT_DAY', 0, 0, 6),
+    weeklyReportTime: parseTime(env.WEEKLY_REPORT_TIME, 'WEEKLY_REPORT_TIME', '20:00'),
+    weeklyReportRecipients,
+    projectionMinDays: parsePositiveInteger(env.PROJECTION_MIN_DAYS, 'PROJECTION_MIN_DAYS', 5, 28),
+    allowNegativeBalance: parseBoolean(env.ALLOW_NEGATIVE_BALANCE, 'ALLOW_NEGATIVE_BALANCE', true),
+    accountBalanceWarningEnabled: parseBoolean(env.ACCOUNT_BALANCE_WARNING_ENABLED, 'ACCOUNT_BALANCE_WARNING_ENABLED', true),
     backupEnabled,
     backupTime: parseTime(env.BACKUP_TIME, 'BACKUP_TIME', '02:00'),
     backupRetentionDays: parsePositiveInteger(env.BACKUP_RETENTION_DAYS, 'BACKUP_RETENTION_DAYS', 30, 3650),

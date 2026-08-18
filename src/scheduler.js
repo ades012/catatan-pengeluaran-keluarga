@@ -1,6 +1,7 @@
 import { cleanupOldBackups, createVerifiedBackup } from './backup.js'
 import { cleanupExports } from './csv-export.js'
 import { formatPercentage, formatRupiah, getMonthRange, jakartaParts, monthName, previousMonth } from './formatter.js'
+import { formatWeeklyReport, getWeekRange } from './finance-reports.js'
 
 function matchesTime(now, timezone, expected) {
   const p = jakartaParts(now, timezone)
@@ -55,6 +56,15 @@ export function createScheduler({ db, config, logger, sendText, clock = () => ne
             else { db.releaseFailedScheduledReport('monthly', period.year, period.month, recipient); reportAttempts.set(attemptKey, { attempts, nextAt: now.getTime() + [30_000, 60_000, 120_000][attempts - 1] }) }
             logger.error({ errorName: error?.name, attempt: attempts }, 'Pengiriman laporan bulanan gagal; retry dibatasi empat percobaan')
           }
+        }
+      }
+      const weekday = new Date(Date.UTC(period.year, period.month - 1, Number(p.day))).getUTCDay()
+      if (config.weeklyReportEnabled && weekday === config.weeklyReportDay && hasReachedTime(now, config.timezone, config.weeklyReportTime)) {
+        const week = getWeekRange(now, config.timezone); const reportType = `weekly:${week.startDay}`
+        for (const recipient of config.weeklyReportRecipients) {
+          if (!db.claimScheduledReport(reportType, period.year, period.month, recipient, now.toISOString())) continue
+          try { await sendText(recipient, formatWeeklyReport(db, now, config.timezone)); db.setScheduledReportStatus(reportType, period.year, period.month, recipient, 'sent', now.toISOString()) }
+          catch (error) { db.setScheduledReportStatus(reportType, period.year, period.month, recipient, 'failed', now.toISOString()); logger.error({ errorName: error?.name }, 'Pengiriman laporan mingguan gagal; tidak diulang tanpa batas') }
         }
       }
       const tomorrow = new Date(now.getTime() + 86_400_000); const t = jakartaParts(tomorrow, config.timezone)

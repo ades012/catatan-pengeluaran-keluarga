@@ -53,3 +53,12 @@ test('konfigurasi keuangan lanjutan divalidasi dan direktori writable dibuat', (
   assert.throws(() => loadConfig(validEnv(directory, { MONTHLY_REPORT_ENABLED: 'yes' })), /harus true atau false/u)
   assert.throws(() => loadConfig(validEnv(directory, { BACKUP_TIME: '25:00' })), /HH:mm/u)
 })
+
+test('konfigurasi V3 memvalidasi saldo, weekly report, dan proyeksi', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'expense-config-v3-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const config = loadConfig(validEnv(directory, { ALLOW_NEGATIVE_BALANCE: 'false', ACCOUNT_BALANCE_WARNING_ENABLED: 'true', WEEKLY_REPORT_ENABLED: 'true', WEEKLY_REPORT_DAY: '0', WEEKLY_REPORT_TIME: '20:00', WEEKLY_REPORT_RECIPIENTS: '', PROJECTION_MIN_DAYS: '5' }))
+  assert.equal(config.allowNegativeBalance, false); assert.equal(config.weeklyReportDay, 0); assert.equal(config.weeklyReportRecipients.size, 0); assert.equal(config.projectionMinDays, 5)
+  assert.throws(() => loadConfig(validEnv(directory, { WEEKLY_REPORT_DAY: '7' })), /0-6/u)
+  assert.throws(() => loadConfig(validEnv(directory, { PROJECTION_MIN_DAYS: '0' })), /bilangan bulat positif/u)
+})

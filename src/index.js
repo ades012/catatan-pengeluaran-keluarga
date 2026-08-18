@@ -41,7 +41,7 @@ async function main() {
     pairingMode: config.pairingMode,
   }, 'Memulai aplikasi')
 
-  db = openDatabase(config.dbPath, { backupDir: config.backupDir, logger, timezone: config.timezone })
+  db = openDatabase(config.dbPath, { backupDir: config.backupDir, logger, timezone: config.timezone, allowNegativeBalance: config.allowNegativeBalance })
   logger.info({ migrationsApplied: db.migrationResult.applied }, 'Database berhasil dibuka')
 
   const commandHandler = createCommandHandler({ db, config, timezone: config.timezone, isWhatsappConnected: () => whatsapp?.isConnected() ?? false })

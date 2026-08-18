@@ -4,7 +4,7 @@ import { parseExpense } from './expense-parser.js'
 import { capitalizeDescription, currentMonth, formatDate, formatDateTime, formatRupiah, getDayRange, getMonthRange } from './formatter.js'
 import { canonicalizeIndonesianNumber } from './config.js'
 import { maskPhone } from './logger.js'
-import { parseAccountSuffix } from './accounts.js'
+import { normalizeAccount, parseAccountSuffix } from './accounts.js'
 import { parseTransactionDate } from './transaction-date.js'
 
 function extractText(message) {
@@ -81,7 +81,7 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
     const incomeMatch = text.match(/^pemasukan\s+(.+)$/iu)
     const transactionType = incomeMatch ? 'income' : 'expense'
     const transactionText = incomeMatch?.[1] ?? text
-    const accountResult = parseAccountSuffix(transactionText, config.defaultAccount)
+    const accountResult = parseAccountSuffix(transactionText, config.defaultAccount, (value) => db.resolveAccountName(value) ?? normalizeAccount(value))
     if (!accountResult.ok) { await reply(`⚠️ ${accountResult.message}`); return }
     const dateResult = parseTransactionDate(accountResult.text, { now: new Date(), timezone: config.timezone, limitDays: config.backdateLimitDays })
     if (!dateResult.ok) { await reply(`⚠️ ${dateResult.message}`); return }
@@ -93,7 +93,9 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
     }
 
     const transactionDate = dateResult.date
-    const result = db.insertTransaction({
+    let result
+    try {
+      result = db.insertTransaction({
       messageId: message.key.id,
       senderJid: sender.jid,
       senderNumber: sender.number,
@@ -106,7 +108,12 @@ export function createMessageHandler({ db, config, logger, handleCommand, starte
       createdAt: new Date().toISOString(),
       transactionType,
       account: accountResult.account,
-    })
+      })
+    } catch (error) {
+      logger.warn({ sender: maskPhone(sender.number), errorName: error?.name }, 'Transaksi ditolak oleh validasi keuangan')
+      await reply(`⚠️ ${error.message}`)
+      return
+    }
     if (!result.inserted) {
       logger.info({ sender: maskPhone(sender.number), messageId: message.key.id }, 'Pesan duplikat diabaikan')
       return
@@ -156,6 +163,10 @@ Total bulan ini: ${formatRupiah(monthly.total)}`
       alertPeriod = currentMonth(new Date(saved.transaction_date), config.timezone)
       budgetAlerts = db.claimBudgetAlerts(alertPeriod.year, alertPeriod.month, saved.category, new Date().toISOString())
       if (budgetAlerts.length) confirmation += budgetAlerts.map((alert) => `\n\n⚠️ *Anggaran ${saved.category} sudah terpakai ${Math.floor(alert.percentage)}%*\n\nTerpakai: ${formatRupiah(alert.spent)}\nAnggaran: ${formatRupiah(alert.budget)}\nSisa: ${formatRupiah(alert.budget - alert.spent)}`).join('')
+    }
+    const balanceAccount = saved.account && db.getFinancialAccount(saved.account)
+    if (config.accountBalanceWarningEnabled && balanceAccount?.current_balance < 0) {
+      confirmation += `\n\n⚠️ Saldo ${balanceAccount.name} menjadi ${formatRupiah(balanceAccount.current_balance)}.\nJika saldo aktual berbeda, gunakan:\n*set saldo ${balanceAccount.name} <nominal>*`
     }
     try {
       await reply(confirmation)
